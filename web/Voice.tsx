@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type VoiceMeta } from "./api.ts";
 import { I } from "./icons.tsx";
-import { Button } from "./ui/parts.tsx";
+import { Button, IconButton } from "./ui/parts.tsx";
 import { askSpeechAgain, clock, micErrorHere, Recorder, voiceBubble, type Recording } from "./voice.ts";
 import { clearError, dropWorking, errorOf, watch as watchDictation, working } from "./voicetext.ts";
 import { getLang, translate, useT } from "./i18n.ts";
@@ -163,30 +163,30 @@ export function VoiceMic({ voice }: { voice: Voice }) {
   const tr = useT();
   if (voice.setup && !voice.recording)
     return (
-      <button
-        type="button"
-        className="icon-btn sm voice-mic voice-setup"
+      <IconButton
+        size="sm"
+        className="voice-mic voice-setup"
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => (location.hash = "#/settings/voice")}
-        data-tip={tr("Speech to text is not set up: Apple Speech on your Mac or iPhone, a cloud key (Gemini is free to start) or a model that fits this computer · Settings › Voice")}
-        aria-label={tr("Set up speech to text")}
+        tip={tr("Speech to text is not set up: Apple Speech on your Mac or iPhone, a cloud key (Gemini is free to start) or a model that fits this computer · Settings › Voice")}
+        label={tr("Set up speech to text")}
       >
         <I.mic />
-      </button>
+      </IconButton>
     );
   if (!voice.available || voice.recording) return null;
   return (
-    <button
-      type="button"
-      className="icon-btn sm voice-mic"
+    <IconButton
+      size="sm"
+      className="voice-mic"
       data-hint="voice"
       onMouseDown={(e) => e.preventDefault()}
       onClick={() => void voice.start()}
-      data-tip={voice.error ?? tr("Dictate: talk, the text comes into the box to edit · ⌃⌥R")}
-      aria-label={tr("Dictate")}
+      tip={voice.error ?? tr("Dictate: talk, the text comes into the box to edit · ⌃⌥R")}
+      label={tr("Dictate")}
     >
       <I.mic />
-    </button>
+    </IconButton>
   );
 }
 
@@ -202,13 +202,13 @@ export function VoiceBar({ voice }: { voice: Voice }) {
   const s = Math.max(0, (now - voice.started) / 1000);
   return (
     <div className="voice-bar voice-pill" role="status" aria-label={tr("Dictating")}>
-      <button type="button" className="icon-btn sm voice-bin" onMouseDown={(e) => e.preventDefault()} onClick={voice.cancel} data-tip={tr("Delete the recording · esc")} aria-label={tr("Delete the recording")}>
+      <IconButton size="sm" className="voice-bin" onMouseDown={(e) => e.preventDefault()} onClick={voice.cancel} tip={tr("Delete the recording · esc")} label={tr("Delete the recording")}>
         <I.close />
-      </button>
+      </IconButton>
       <span className="voice-dot" />
       <span className="voice-clock">{clock(s)}</span>
       <Bars levels={voice.levels} />
-      <button type="button" className="send voice-done" onMouseDown={(e) => e.preventDefault()} onClick={voice.toggle} data-tip={tr("Done: the text comes into the box to edit · ↵")} aria-label={tr("Stop and put the text in the box")}>
+      <button type="button" className="send voice-done" onMouseDown={(e) => e.preventDefault()} onClick={voice.toggle} data-tip={tr("Done: the text comes into the box to edit · ↵")} aria-label={tr("Stop and put the text in the box")}>{/* design-lint: allow the composer's round send knob, as in Chat.tsx */}
         <I.check />
       </button>
     </div>
@@ -396,17 +396,17 @@ export function DictationState({ box }: { box: string }) {
   if (!d.working)
     return (
       <div className="voice-pill voice-error" role="alert" data-tip={d.error ?? undefined}>
-        <button type="button" className="icon-btn sm" onMouseDown={(e) => e.preventDefault()} onClick={() => clearError(box)} aria-label={tr("Close")}>
+        <IconButton size="sm" onMouseDown={(e) => e.preventDefault()} onClick={() => clearError(box)} label={tr("Close")}>
           <I.close />
-        </button>
+        </IconButton>
         <span className="voice-pill-text">{tr("Not transcribed: {error}", { error: d.error ?? "" })}</span>
       </div>
     );
   return (
     <div className="voice-pill dictation-state" role="status" data-tip={tr("↵ sends it when ready")}>
-      <button type="button" className="icon-btn sm" onMouseDown={(e) => e.preventDefault()} onClick={() => dropWorking(box)} data-tip={tr("Drop the dictated text")} aria-label={tr("Drop the dictated text")}>
+      <IconButton size="sm" onMouseDown={(e) => e.preventDefault()} onClick={() => dropWorking(box)} label={tr("Drop the dictated text")}>
         <I.close />
-      </button>
+      </IconButton>
       <span className="spin" aria-hidden="true" />
       <span className="voice-pill-text">{tr("Transcribing…")}</span>
     </div>

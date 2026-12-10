@@ -62,7 +62,7 @@
 
 /* "Add a language": a button that opens a card with a search field and the list (LanguageAdd in VoiceSettings.tsx). */
 .lang-add { position: relative; }
-.lang-pop { text-align: left; position: absolute; z-index: 60; top: calc(100% + 4px); right: 0; width: min(300px, 80vw); border: 1px solid var(--line-soft); border-radius: var(--radius-md); background: var(--surface); box-shadow: 0 8px 24px rgb(var(--ink-rgb) / 0.12), 0 2px 6px rgb(var(--ink-rgb) / 0.06); overflow: hidden; }
+.lang-pop { text-align: left; position: absolute; z-index: var(--z-popover); top: calc(100% + 4px); right: 0; width: min(300px, 80vw); border: 1px solid var(--line-soft); border-radius: var(--radius-md); background: var(--surface); box-shadow: 0 8px 24px rgb(var(--ink-rgb) / 0.12), 0 2px 6px rgb(var(--ink-rgb) / 0.06); overflow: hidden; }
 .lang-search { display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--line-soft); color: var(--ink-faint); }
 .lang-search svg { width: 15px; height: 15px; flex: none; }
 .lang-search input { flex: 1; min-width: 0; height: 38px; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; font-size: var(--fs-sm); }
@@ -75,5 +75,29 @@
 .lang-opt.added { color: var(--ink-faint); cursor: default; }
 .lang-opt.added .lang-native { display: inline-flex; align-items: center; gap: 4px; }
 .lang-opt.added .lang-native svg { width: 12px; height: 12px; }
-.speech-key-link { display: inline-flex; align-items: center; gap: 5px; align-self: flex-start; font-size: var(--fs-sm); color: var(--link, var(--ink)); text-decoration: underline; text-underline-offset: 3px; }
+.speech-key-link { display: inline-flex; align-items: center; gap: 5px; align-self: flex-start; font-size: var(--fs-sm); color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 .speech-key-link svg { width: 13px; height: 13px; }
+
+/* Dictation (Voice.tsx VoiceBar, DictationState): one pill next to the send button. Recording: × · red dot · time ·
+   waveform · ✓ (as tall as the send button); then "Transcribing…" with × until the text is in the box. */
+.voice-pill { display: inline-flex; align-items: center; gap: 8px; min-width: 0; height: 34px; padding: 2px; border-radius: 999px; background: color-mix(in srgb, var(--surface-strong) 50%, transparent); box-shadow: inset 0 0 0 1px var(--line); }
+.voice-pill > .icon-btn { width: 28px; height: 28px; border-radius: 50%; color: var(--ink-muted); flex: none; }
+.voice-pill-text { font-size: var(--fs-sm); color: var(--ink-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 10px; }
+.voice-bar { width: min(300px, 46vw); }
+.voice-mic.voice-setup { opacity: 0.45; }
+.voice-mic.voice-setup:hover { opacity: 1; }
+.voice-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); flex: none; }
+.voice-clock { font-size: var(--fs-xs); font-variant-numeric: tabular-nums; color: var(--ink-muted); min-width: 28px; }
+.voice-wave { flex: 1; min-width: 0; height: 16px; display: flex; align-items: center; justify-content: flex-end; gap: 2px; overflow: hidden; }
+.voice-wave i { flex: none; width: 2px; border-radius: 2px; background: var(--ink-muted); transition: height 80ms linear; } /* design-lint: allow round ends of a 2px bar */
+.voice-pill .send.voice-done { width: 30px; height: 30px; flex: none; }
+.dictation-state .spin { border-color: color-mix(in srgb, var(--ink-muted) 25%, transparent); border-top-color: var(--ink-muted); }
+.voice-error:not(.voice-pill) { font-size: var(--fs-xs); color: var(--danger); padding: 0 0 6px; }
+.voice-pill.voice-error { max-width: min(320px, 50vw); background: color-mix(in srgb, var(--danger) 6%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 24%, transparent); }
+.voice-pill.voice-error .voice-pill-text { color: var(--danger); }
+
+/* Dictation (voicetext.ts): the box's "Transcribing…" row, the recording bar's ✓, a dictated message sent before its
+   text was ready (one quiet line, no audio). */
+.voice-head.dictated { gap: 6px; margin: 0 0 2px; }
+.voice-head.dictated .voice-icon { width: auto; height: auto; background: none; color: var(--ink-faint); }
+.voice-head.dictated .voice-state { margin-left: 0; padding-left: 0; }

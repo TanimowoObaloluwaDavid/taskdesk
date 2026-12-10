@@ -265,7 +265,6 @@
     "button-raw": 1
   },
   "web/Voice.tsx": {
-    "btn-class": 2,
     "button-raw": 1
   },
   "web/WhatsApp.tsx": {
@@ -356,9 +355,9 @@
     "color-raw": 140,
     "css-unset": 12,
     "font-size-raw": 23,
-    "radius-raw": 129,
+    "radius-raw": 128,
     "selector-dup": 11,
-    "styles-rule": 2664,
+    "styles-rule": 2657,
     "z-index-raw": 36
   }
 }

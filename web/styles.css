@@ -137,30 +137,8 @@ kbd { display: inline-grid; flex: none; white-space: nowrap; place-items: center
 .msg-mode { display: block; font-size: var(--fs-2xs); color: var(--ink-faint); text-align: right; margin-top: 2px; }
 /* Voice messages (Voice.tsx): the recorder in the box and the voice bubble in the chat. */
 .composer textarea[hidden] { display: none; }
-/* Dictation (Voice.tsx VoiceBar, DictationState): one pill next to the send button. Recording: × · red dot · time ·
-   waveform · ✓ (as tall as the send button); then "Transcribing…" with × until the text is in the box. */
-.voice-pill { display: inline-flex; align-items: center; gap: 8px; min-width: 0; height: 34px; padding: 2px; border-radius: 999px; background: color-mix(in srgb, var(--surface-strong) 50%, transparent); box-shadow: inset 0 0 0 1px var(--line); }
-.voice-pill > .icon-btn { width: 28px; height: 28px; border-radius: 50%; color: var(--ink-muted); flex: none; }
-.voice-pill-text { font-size: var(--fs-sm); color: var(--ink-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 10px; }
-.voice-bar { width: min(300px, 46vw); }
-.voice-mic.voice-setup { opacity: 0.45; }
-.voice-mic.voice-setup:hover { opacity: 1; }
-.voice-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); flex: none; }
-.voice-clock { font-size: var(--fs-xs); font-variant-numeric: tabular-nums; color: var(--ink-muted); min-width: 28px; }
-.voice-wave { flex: 1; min-width: 0; height: 16px; display: flex; align-items: center; justify-content: flex-end; gap: 2px; overflow: hidden; }
-.voice-wave i { flex: none; width: 2px; border-radius: 2px; background: var(--ink-muted); transition: height 80ms linear; }
-.voice-pill .send.voice-done { width: 30px; height: 30px; flex: none; }
-.dictation-state .spin { border-color: color-mix(in srgb, var(--ink-muted) 25%, transparent); border-top-color: var(--ink-muted); }
-.voice-error:not(.voice-pill) { font-size: var(--fs-xs); color: var(--danger); padding: 0 0 6px; }
-.voice-pill.voice-error { max-width: min(320px, 50vw); background: color-mix(in srgb, var(--danger) 6%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 24%, transparent); }
-.voice-pill.voice-error .voice-pill-text { color: var(--danger); }
 .voice-tip { font-size: var(--fs-xs); color: var(--ink-faint); white-space: nowrap; }
 .msg-user.voice { min-width: 220px; }
-/* Dictation (voicetext.ts): the box's "Transcribing…" row, the recording bar's ✓, a dictated message sent before its
-   text was ready (one quiet line, no audio). */
-.voice-head.dictated { gap: 6px; margin: 0 0 2px; }
-.voice-head.dictated .voice-icon { width: auto; height: auto; background: none; color: var(--ink-faint); }
-.voice-head.dictated .voice-state { margin-left: 0; padding-left: 0; }
 /* A reply's quote (quote.ts), like WhatsApp's: a bar on the left, whose message, its first lines. In a message a click
    jumps to the quoted message; in the reply box it has an × (esc). */
 .msg-quote { display: flex; align-items: flex-start; gap: 4px; margin: 2px 0 6px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--ink) 5%, transparent); border-left: 3px solid var(--ink-faint); overflow: hidden; }
