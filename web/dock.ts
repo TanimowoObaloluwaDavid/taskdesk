@@ -80,14 +80,16 @@ export function replyArchiveOf(events: ChatEvent[], dock: Dock, task: { busy?: b
 export const openCardOf = (dock: Dock): AskEv | DoneEv | null => dock.asks[0] ?? dock.proposal ?? dock.done;
 
 /**
- * A new card never takes the reply box (#1031, #1140): when a card opens that was not open before (`before` / `now`: the
- * open card's id, `openCardOf`) and the box holds no text, the box lets go (closes, loses the focus, keys are shortcuts
- * again). A send keeps the box open and focused like a chat app (Chat.tsx `keepComposing`, App.tsx `decided` with
- * `keepBox`), and in the narrow layout it never closes at all, so without this the next card found the cursor in the box
- * and the next ↵ or letter went into it. Text the person already typed keeps the box as it is. ↵ or a click opens it.
+ * A new card never takes the reply box (#1031, #1140): when a question card opens that was not open before (`before` /
+ * `now`: the open card, `openCardOf`) and the box holds no text, the box lets go (closes, loses the focus, keys are
+ * shortcuts again). A send keeps the box open and focused like a chat app (Chat.tsx `keepComposing`, App.tsx `decided`
+ * with `keepBox`), and in the narrow layout it never closes at all, so without this the next card found the cursor in the
+ * box and the next ↵ or letter went into it. Text the person already typed keeps the box as it is. ↵ or a click opens it.
+ * Only a card that asks for an answer (text or options): a done card or a proposal only offers actions, and a person who
+ * starts the next message as it arrives must not archive the task with the first "E" (the box stays as it is).
  */
-export const letGoOfBox = (before: string | null, now: string | null, draft: string): boolean =>
-  !!now && now !== before && !draft.trim();
+export const letGoOfBox = (before: AskEv | DoneEv | null, now: AskEv | DoneEv | null, draft: string): boolean =>
+  !!now && now.kind === 'ask' && !now.proposal && now.id !== before?.id && !draft.trim();
 
 /** The person's messages after the open card while it stays open: an Explain click, a question with Q (`wait`), a
  *  question the agent only answered on a done card. Then the open card folds to one line at the end of the chat, so the

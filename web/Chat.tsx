@@ -2231,14 +2231,14 @@ export function Chat(props: {
   );
   // A new card never takes the reply box (#1031, #1140, dock.ts letGoOfBox): a send keeps the box open and focused, and in
   // the narrow layout it never closes, so the next card found the cursor in it and the next ↵ or letter went there. When a
-  // card opens and the box is empty, it lets go: the pending refocus after the send stops, the box loses the focus and
+  // question card opens and the box is empty, it lets go (never for a done card or a proposal, dock.ts): the pending refocus after the send stops, the box loses the focus and
   // closes (App's onLetGoComposer). ↵ or a click opens it again.
   const openCardId = openCard?.id ?? null;
-  const cardBefore = useRef(openCardId);
+  const cardBefore = useRef(openCard);
   useEffect(() => {
     const before = cardBefore.current;
-    cardBefore.current = openCardId;
-    if (!letGoOfBox(before, openCardId, draft)) return;
+    cardBefore.current = openCard;
+    if (!letGoOfBox(before, openCard, draft)) return;
     keepTimers.current.forEach(clearTimeout);
     keepTimers.current = [];
     if (document.activeElement === composerRef.current) composerRef.current?.blur();
