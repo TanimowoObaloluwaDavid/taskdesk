@@ -10,8 +10,8 @@ import { isMultiplayer } from '../people.ts';
 import { normalizeSpeechWords, type SpeechWord } from './words.ts';
 
 export type Engine = 'auto' | 'local' | 'apple' | 'cloud' | 'off';
-export type CloudProvider = 'openai' | 'openrouter' | 'xai' | 'elevenlabs' | 'custom';
-export const CLOUD_PROVIDERS: CloudProvider[] = ['openai', 'openrouter', 'xai', 'elevenlabs', 'custom'];
+export type CloudProvider = 'openai' | 'openrouter' | 'gemini' | 'xai' | 'elevenlabs' | 'custom';
+export const CLOUD_PROVIDERS: CloudProvider[] = ['openai', 'openrouter', 'gemini', 'xai', 'elevenlabs', 'custom'];
 export type Cloud = { provider: CloudProvider; model?: string; url?: string };
 export type Cleanup = { on: boolean; model: { provider: string; model: string } | null; prompt: string };
 export type SpeechPrefs = {

@@ -212,3 +212,12 @@ test('checkWav: one second of 16 kHz mono 16-bit audio', async () => {
   assert.equal(w.readUInt32LE(24), 16000);
   assert.equal(w.length, 44 + 32000);
 });
+
+test('fitsMachine: large models are not offered on a computer without a GPU', async () => {
+  const { fitsMachine, speechModel } = await import('./catalog.ts');
+  const large = speechModel('handy-computer/whisper-large-v3-gguf')!;
+  const small = speechModel('handy-computer/parakeet-tdt-0.6b-v3-gguf')!;
+  assert.equal(fitsMachine(large, 'cpu'), false);
+  assert.equal(fitsMachine(small, 'cpu'), true);
+  assert.equal(fitsMachine(small, undefined), false);
+});

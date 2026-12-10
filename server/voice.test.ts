@@ -314,3 +314,30 @@ test('a cancelled transcription is not tried again, and the agent gets the audio
   assert.equal(calls, 1);
   assert.match(voice.voiceForAgent('Kurz dazu', await r, v.id), /^Kurz dazu\n\n\[Taskdesk: a voice message came with this, but its transcription was cancelled\. The audio is .*\.wav/);
 });
+
+test('dictated text: the reply box waits for it, and a send before it is ready shows as a plain message', async () => {
+  let release: (s: string) => void = () => {};
+  voice._resetVoice(() => new Promise<string>((ok) => (release = ok)));
+  const v = voice.saveVoice(wav(1), null);
+  // Not ready within the wait: pending, the app asks again.
+  assert.deepEqual(await voice.voiceText(v.id, 20), { state: 'pending', text: '' });
+  const later = voice.voiceText(v.id, 5000);
+  release('Bitte prüfen.');
+  assert.deepEqual(await later, { state: 'done', text: 'Bitte prüfen.' });
+  assert.deepEqual(voice.voiceMeta({ ...v, asText: true }), { id: v.id, seconds: 1, state: 'pending', asText: true });
+  assert.equal(voice.voiceMeta({ ...v, asText: true }, { state: 'done', text: 'x' }).asText, true);
+  assert.equal(voice.voiceMeta(v).asText, undefined);
+  assert.match(voice.voiceForAgent('', { state: 'done', text: 'Bitte prüfen.' }, v.id, true), /^Bitte prüfen\.\n\n\[Taskdesk: dictated/);
+});
+
+test('a dictated send keeps asText on the chat row through the transcript', async () => {
+  voice._resetVoice(async () => 'Mach weiter.');
+  const t = store.createTask({ prompt: 'x', cwd: dir, model: 'sonnet' });
+  const v = voice.saveVoice(wav(1), null);
+  void send(t.id, '', 'wait', 'person', undefined, { voice: { ...v, asText: true } });
+  await until(() => store.getEvents(t.id).some((e) => e.kind === 'user' && e.voice?.state === 'done'));
+  const ev = store.getEvents(t.id).find((e) => e.kind === 'user' && e.voice);
+  assert.ok(ev && ev.kind === 'user');
+  assert.equal(ev.text, 'Mach weiter.');
+  assert.equal(ev.voice?.asText, true);
+});

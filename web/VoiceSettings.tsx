@@ -15,6 +15,7 @@ import { Logo } from "./Logo.tsx";
 import { record } from "./undo.ts";
 import { Bars, VOICE_SETTING } from "./Voice.tsx";
 import { downloadPercent, formatSize, speechLanguageChoices } from "./speech.ts";
+import { langList, suggestLangs, type LangRow } from "./langsearch.ts";
 import { DEFAULT_MIC, dropEntry, firstMic, loadOrder, mergeOrder, moveEntry, realInputs, saveOrder, type Mic } from "./mics.ts";
 
 const GrokMark = () => (
@@ -26,6 +27,7 @@ const GrokMark = () => (
 const CLOUD_ICON: Record<SpeechCloudId, () => React.ReactNode> = {
   openai: () => <Logo kind="codex" />,
   openrouter: () => <Logo kind="openrouter" />,
+  gemini: () => <Logo kind="antigravity" />,
   xai: () => <GrokMark />,
   elevenlabs: () => <img src="/connectors/elevenlabs.svg" width={16} height={16} alt="" />,
   custom: () => <I.server />,
@@ -460,6 +462,9 @@ function CloudRows({ s, p, cloud, save, reload, flash }: { s: SpeechStatus; p: S
           <input className="set-input" value={url} placeholder="http://localhost:8000/v1" onChange={(e) => setUrl(e.target.value)} onBlur={() => url !== (p.cloud?.url ?? "") && void save({ cloud: { provider: cloud.id, url } })} aria-label={tr("Address")} />
         </SetRow>
       )}
+      {cloud.id === "gemini" && (
+        <SetRow label={tr("Free tier")} sub={tr("A key from Google AI Studio (aistudio.google.com) of a personal Google account transcribes free, without a card (work accounts often need billing). Google may use free-tier audio to improve its products; with billing it does not.")} />
+      )}
       {s.keysHere ? (
         <SetRow label={label} sub={cloud.hasKey ? tr("Saved and checked.") : cloud.id === "custom" ? tr("Only if your server needs one.") : tr("Needed to transcribe with {name}.", { name: cloud.label })}>
           <span className="speech-key-state">
@@ -470,7 +475,9 @@ function CloudRows({ s, p, cloud, save, reload, flash }: { s: SpeechStatus; p: S
           </span>
         </SetRow>
       ) : (
-        <SetRow label={label} sub={cloud.hasKey ? tr("Saved") : tr("On this server the key goes into /etc/taskdesk/env as TASKDESK_SECRET_{name}", { name: cloud.key })} />
+        <SetRow label={label} sub={cloud.hasKey ? tr("Saved") : tr("On this server the key goes into /etc/taskdesk/env as TASKDESK_SECRET_{name}", { name: cloud.key })}>
+          {!cloud.hasKey && <KeyPageLink id={cloud.id} name={cloud.label} />}
+        </SetRow>
       )}
       {open && (
         <KeyDialog
@@ -491,6 +498,28 @@ function CloudRows({ s, p, cloud, save, reload, flash }: { s: SpeechStatus; p: S
 
 /** Add, change or remove a cloud speech key. The server tries the key with one second of quiet audio before it keeps it
  *  (POST /api/speech/key answers 422 with the reason), so a key that is saved is a key that works. */
+/** Where each provider makes an API key (the key dialog links there). */
+const KEY_PAGES: Partial<Record<SpeechCloudId, string>> = {
+  openai: "https://platform.openai.com/api-keys",
+  openrouter: "https://openrouter.ai/settings/keys",
+  gemini: "https://aistudio.google.com/app/apikey",
+  xai: "https://console.x.ai/",
+  elevenlabs: "https://elevenlabs.io/app/settings/api-keys",
+};
+
+/** "<provider> API keys · <site>": opens the provider's API key page (none for a custom endpoint). */
+function KeyPageLink({ id, name }: { id: SpeechCloudId; name: string }) {
+  const tr = useT();
+  const page = KEY_PAGES[id];
+  if (!page) return null;
+  return (
+    <a className="speech-key-link" href={page} target="_blank" rel="noreferrer">
+      {tr("{name} API keys", { name })} · {new URL(page).host}
+      <I.external />
+    </a>
+  );
+}
+
 function KeyDialog({ cloud, url, picking = false, onClose, onDone }: { cloud: SpeechStatus["cloud"][number]; url: string; picking?: boolean; onClose: () => void; onDone: (text: string) => Promise<void> }) {
   const tr = useT();
   const [key, setKey] = useState("");
@@ -529,6 +558,7 @@ function KeyDialog({ cloud, url, picking = false, onClose, onDone }: { cloud: Sp
       >
         <h2>{cloud.hasKey ? tr("Change {name} key", { name: cloud.label }) : tr("Add {name} key", { name: cloud.label })}</h2>
         <p className="dialog-lede">{picking ? tr("{name} needs your API key. Taskdesk tries it with one second of quiet audio and switches to {name} only when {name} takes it.", { name: cloud.label }) : tr("Taskdesk tries the key with one second of quiet audio and saves it only when {name} takes it.", { name: cloud.label })}</p>
+        <KeyPageLink id={cloud.id} name={cloud.label} />
         <input
           className="set-input speech-key-input"
           type="password"
@@ -683,9 +713,7 @@ function Languages({ s, save }: { s: SpeechStatus; save: (patch: Partial<SpeechP
   const app = s.appLanguage ?? lang;
   const mine = s.prefs.languages.length ? s.prefs.languages : [app];
   const setLanguages = (next: string[]) => void save({ languages: next.length === 1 && next[0] === app ? [] : next, language: "auto" });
-  const options: SelectOption[] = speechLanguageChoices(s.models, mine)
-    .map((code) => ({ value: code, label: nameOf(code) }))
-    .sort((a, b) => a.label.localeCompare(b.label));
+  const offered = speechLanguageChoices(s.models, mine);
   const sub =
     mine.length === 1
       ? tr("Always transcribed as {lang}. Add a language if you also speak another one.", { lang: nameOf(mine[0]) })
@@ -693,7 +721,7 @@ function Languages({ s, save }: { s: SpeechStatus; save: (patch: Partial<SpeechP
   return (
     <div className="speech-langs">
       <SetRow label={tr("Languages")} sub={sub}>
-        <Select ariaLabel={tr("Add a language")} value="" placeholder={tr("Add a language")} options={options} onChange={(v) => setLanguages([...mine, v])} />
+        <LanguageAdd offered={offered} added={mine} nameOf={nameOf} add={(code) => setLanguages([...mine, code])} />
       </SetRow>
       <div className="speech-words">
         {mine.map((code) => (
@@ -707,6 +735,90 @@ function Languages({ s, save }: { s: SpeechStatus; save: (patch: Partial<SpeechP
           </span>
         ))}
       </div>
+    </div>
+  );
+}
+
+/** "Add a language": a button that opens a small card with a search field. Empty, it lists suggestions (the
+ *  browser's languages, then the most spoken ones) and below them every language A–Z; typing finds a language by
+ *  its name here, its own name ("Deutsch") or its code, without accents. ↑ ↓ move, ↵ adds, Esc closes. */
+function LanguageAdd({ offered, added, nameOf, add }: { offered: string[]; /** already yours: found by the search too, shown as Added */ added: string[]; nameOf: (code: string) => string; add: (code: string) => void }) {
+  const tr = useT();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [hi, setHi] = useState(0);
+  const box = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const rows: LangRow[] = [...offered, ...added.filter((c) => !offered.includes(c))].map((code) => {
+    let native = "";
+    try {
+      native = new Intl.DisplayNames([code], { type: "language" }).of(code) ?? "";
+    } catch {
+      /* an unknown code: no own name */
+    }
+    return { code, name: nameOf(code), native: native && native !== code ? native : "" };
+  });
+  const { suggested, rest } = langList(query.trim() ? rows : rows.filter((r) => !added.includes(r.code)), query, suggestLangs(offered, navigator.languages ?? []));
+  const flat = [...suggested, ...rest];
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, [open]);
+  useEffect(() => {
+    list.current?.querySelector(".hi")?.scrollIntoView({ block: "nearest" });
+  }, [hi, open]);
+  const close = () => {
+    setOpen(false);
+    setQuery("");
+    setHi(0);
+  };
+  const pick = (r?: LangRow) => {
+    if (!r || added.includes(r.code)) return;
+    add(r.code);
+    close();
+  };
+  const onKey = (e: React.KeyboardEvent) => {
+    e.stopPropagation();
+    if (e.key === "Escape") { e.preventDefault(); close(); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); setHi((h) => Math.min(h + 1, flat.length - 1)); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setHi((h) => Math.max(h - 1, 0)); }
+    else if (e.key === "Enter") { e.preventDefault(); pick(flat[hi]); }
+  };
+  const row = (r: LangRow, i: number) => (
+    <div key={r.code} role="option" aria-selected={i === hi} aria-disabled={added.includes(r.code) || undefined} className={`lang-opt ${i === hi ? "hi" : ""} ${added.includes(r.code) ? "added" : ""}`} onMouseEnter={() => setHi(i)} onMouseDown={(e) => { e.preventDefault(); pick(r); }}>
+      <span className="lang-name">{r.name}</span>
+      {added.includes(r.code) ? (
+        <span className="lang-native">
+          <I.check /> {tr("Added")}
+        </span>
+      ) : (
+        r.native && r.native.toLowerCase() !== r.name.toLowerCase() && <span className="lang-native">{r.native}</span>
+      )}
+    </div>
+  );
+  return (
+    <div ref={box} className="lang-add">
+      <Button size="sm" onClick={() => (open ? close() : setOpen(true))} aria-expanded={open}>
+        <I.plus />
+        {tr("Add a language")}
+      </Button>
+      {open && (
+        <div className="lang-pop">
+          <div className="lang-search">
+            <I.search />
+            <input autoFocus value={query} placeholder={tr("Search languages")} aria-label={tr("Search languages")} role="combobox" aria-expanded="true" onChange={(e) => { setQuery(e.target.value); setHi(0); }} onKeyDown={onKey} />
+          </div>
+          <div ref={list} className="lang-list" role="listbox" aria-label={tr("Languages")}>
+            {suggested.length > 0 && <div className="lang-head">{tr("Suggested")}</div>}
+            {suggested.map((r, i) => row(r, i))}
+            {suggested.length > 0 && rest.length > 0 && <div className="lang-head">{tr("All languages")}</div>}
+            {rest.map((r, i) => row(r, i + suggested.length))}
+            {flat.length === 0 && <div className="lang-empty">{tr("No language matches “{q}”.", { q: query.trim() })}</div>}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

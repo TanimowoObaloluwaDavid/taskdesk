@@ -31,8 +31,8 @@
 #   WITH_LIMITS=1       scripts/server/limits.sh: memory ceilings for Taskdesk, the agents, Docker and each person
 #   WITH_AUTO_REBOOT=1  scripts/server/auto-reboot.sh: reboots for updates in a quiet window, never while agents work
 #   WITH_BACKUP=1       scripts/server/backup.sh: daily restic backup to a bucket (configured in /etc/taskdesk/backup.env)
-# Speech to text is on by default (WITH_DICTATION=0 skips it): whisper.cpp built from a pinned release and its model,
-# checked by SHA-256, so the mic in every app works without any key. A cloud key in the env file is an optional upgrade.
+#   WITH_DICTATION=1    whisper.cpp built from a pinned release and its model (checked by SHA-256). Off by default:
+#                       too slow without a fast GPU; speech to text runs on the person's device or with a cloud key.
 # Always on (CPU_PRIORITY=0 skips it): scripts/server/cpu.sh, CPU and disk weights so the app stays quick while agents
 # build and test.
 # Browser exits (VPN or proxy for the server browser only) are added one by one: scripts/server/browser-exit.sh.
@@ -231,7 +231,7 @@ apt_key() {  # apt_key URL FILE: a repository's signing key, swapped in at once
 PKGS=(ca-certificates curl gnupg git jq rsync sudo unzip build-essential python3 ffmpeg procps qrencode xvfb xauth xfonts-base
   libgl1-mesa-dri xdotool openssh-client less fonts-liberation fonts-noto-color-emoji fonts-noto-core)
 # cmake: scripts/server/dictation.sh builds whisper.cpp with it (speech to text, below).
-[ "${WITH_DICTATION:-1}" = 0 ] || PKGS+=(cmake)
+[ "${WITH_DICTATION:-0}" != 1 ] || PKGS+=(cmake)
 have keepassxc-cli || PKGS+=(keepassxc)
 node_ok() { have node && node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>22||(a===22&&b>=18)?0:1)'; }
 if ! node_ok; then
@@ -433,9 +433,11 @@ ok "installed and built"
 # scripts/server/dictation.sh, also what "Install local dictation" in the app runs as root, through
 # deploy/taskdesk-dictation.{path,service} below) builds and downloads in the background from here on; started after
 # the app's build, so the two compilers never share the memory of a small server. Its step below waits for it.
-# Older installs wrote TASKDESK_DICTATION=1 into the env file; it is the default now. A 0 an admin set stays.
+# Not by default: on a machine without a fast GPU the model is far too slow (the CPU stays full, voice messages break
+# off). People use speech to text on their own device (Apple Speech on a Mac or iPhone), a cloud key, or a local model
+# that fits this machine from Settings › Voice. WITH_DICTATION=1 builds whisper.cpp as before.
 dictation_job() { TASKDESK_USER="$USER_NAME" TASKDESK_HOME="$HOME_DIR" "$ROOT/scripts/server/dictation.sh" build; }
-[ "${WITH_DICTATION:-1}" = 0 ] || bg_start dictation dictation_job
+[ "${WITH_DICTATION:-0}" != 1 ] || bg_start dictation dictation_job
 # The Codex CLI of that lockfile, shared root-owned, so every person runs Codex as themselves (OpenAI Codex engine).
 "$APP/scripts/install-codex.sh" "$APP" | sed 's/^/  /' || warn "Codex CLI not installed: the OpenAI Codex provider stays off on this server"
 
@@ -569,8 +571,8 @@ bg_wait claude || fail "Claude Code did not install (see above)."
 ok "Claude Code $(as_user "$HOME_DIR/.local/bin/claude" --version 2>/dev/null | head -1)"
 
 step "Speech to text"
-if [ "${WITH_DICTATION:-1}" = 0 ]; then
-  warn "skipped (WITH_DICTATION=0); the apps hide the mic unless a cloud key is set"
+if [ "${WITH_DICTATION:-0}" != 1 ]; then
+  info "skipped: speech to text runs on each person's device or with a cloud key (Settings › Voice); WITH_DICTATION=1 builds whisper.cpp here"
 else
   bg_wait dictation || true
 fi

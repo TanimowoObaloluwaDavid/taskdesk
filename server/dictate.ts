@@ -476,9 +476,10 @@ async function legacyTranscribe(wav: Buffer, language: string, opts: { person?: 
   return localTranscribe(wav, language, opts.signal);
 }
 
-/** A server without a cloud key sets up local speech to text by itself, so the mic works without a step
- *  (TASKDESK_SPEECH_AUTO=off: never):
- *  - no downloaded model: the recommended English+German one for this hardware is downloaded once. whisper.cpp
+/** Local speech to text on a server without a cloud key:
+ *  - no downloaded model: nothing is downloaded by default (a download nobody chose can fill a small machine; speech to
+ *    text runs on each person's device with Apple Speech, a cloud key, or a model that fits from Settings › Voice).
+ *    With TASKDESK_SPEECH_AUTO=on an admin lets it download the recommended English+German one once. whisper.cpp
  *    large-v3-turbo (install-server.sh) counts only on a server with a GPU: on a CPU-only one it needed 118 s for a
  *    1.8 s clip (#1238), while the CPU pick (Parakeet class) needs about 2 s for 30 s;
  *  - every downloaded model is then timed once on a short clip (speech/bench.ts). One too slow here is skipped by
@@ -486,10 +487,11 @@ async function legacyTranscribe(wav: Buffer, language: string, opts: { person?: 
  *    slow here instead of every voice message running into a timeout. */
 export async function speechFirstRun(deps: { tier?: () => Promise<'cpu' | 'accelerated'>; get?: (m: SpeechModel) => Promise<unknown>; time?: (m: SpeechModel) => Promise<void> } = {}): Promise<void> {
   if (!isServer() || process.env.TASKDESK_SPEECH_AUTO === 'off' || !engineSupported()) return;
+  const auto = process.env.TASKDESK_SPEECH_AUTO === 'on';
   if (CLOUD_KEY() || SERVER_OPENROUTER()) return; // the cloud goes first there anyway
   const tier = await (deps.tier ?? speechTier)();
   const have = SPEECH_MODELS.filter((m) => isReady(m));
-  if (!have.length) {
+  if (!have.length && auto) {
     if (localDictation() && tier === 'accelerated') return;
     const m = setupModel(SPEECH_MODELS, ['en', 'de'], tier);
     if (!m) return;
@@ -504,7 +506,7 @@ export async function speechFirstRun(deps: { tier?: () => Promise<'cpu' | 'accel
     have.push(m);
   }
   for (const m of have) if (!benchOf(m.id)) await (deps.time ?? benchModel)(m).catch((e: Error) => console.error(`[speech] benchmark ${m.name}: ${e.message}`));
-  if (localDictation() && !benchOf(WHISPER_CPP) && have.every((m) => isSlow(m.id))) recordBench(WHISPER_CPP, 0, 0, { slow: true, why: 'the lighter local models were too slow here' });
+  if (have.length > 0 && localDictation() && !benchOf(WHISPER_CPP) && have.every((m) => isSlow(m.id))) recordBench(WHISPER_CPP, 0, 0, { slow: true, why: 'the lighter local models were too slow here' });
 }
 
 /** Times a downloaded model on this machine: one run to load it, then the short clip (no voice detector, so the model
@@ -708,7 +710,34 @@ function keepCleaned(text: string, out: string): string {
  *  Falls back to the raw text when the model is missing, slow or answers something else. */
 const SHARED_CLEANUP_MAX = 6000; // about 5 minutes of speech
 
-export async function cleanup(raw: string, person?: string | null): Promise<string> {
+/** The text already in the box where dictated text goes in: before and after the cursor. */
+export type BoxDraft = { before: string; after: string };
+/** How much of the box goes along on each side of the cursor (the nearest part). */
+export const BOX_CONTEXT_MAX = 1500;
+
+/** The box's text for a clean-up: it tells the topic, names and terms, so misheard words are fixed the way the box
+ *  writes them. Empty when the box is empty. */
+export function boxContext(draft?: BoxDraft | null): string {
+  const before = (draft?.before ?? '').slice(-BOX_CONTEXT_MAX);
+  const after = (draft?.after ?? '').slice(0, BOX_CONTEXT_MAX);
+  if (!before.trim() && !after.trim()) return '';
+  return `The transcript will be inserted at the cursor between box_before and box_after. Use the box's text and the insertion point to resolve ambiguity and correct likely recognition errors in the transcript: it can clarify the topic, references, terminology and how the new speech fits with nearby text. Prefer an interpretation supported by the box when the speech plausibly matches it. Do not invent content, change clear speech, or include the box's text in the result.
+<box_before>
+${before}
+</box_before>
+<box_after>
+${after}
+</box_after>`;
+}
+
+/** A box draft from a request (query or JSON body); null when it carries none. */
+export function boxDraftOf(before: unknown, after: unknown): BoxDraft | null {
+  const b = typeof before === 'string' ? before.slice(-BOX_CONTEXT_MAX) : '';
+  const a = typeof after === 'string' ? after.slice(0, BOX_CONTEXT_MAX) : '';
+  return b.trim() || a.trim() ? { before: b, after: a } : null;
+}
+
+export async function cleanup(raw: string, person?: string | null, draft?: BoxDraft | null): Promise<string> {
   const text = raw.trim();
   const p = speechPrefs(person);
   if (!p.cleanup.on) return text;
@@ -724,7 +753,7 @@ export async function cleanup(raw: string, person?: string | null): Promise<stri
     if (shared && text.length > SHARED_CLEANUP_MAX) return text;
     const system = `${(!shared && p.cleanup.prompt) || DEFAULT_CLEANUP_PROMPT}\n\nThe transcript is inside <transcript> tags. Reply with the cleaned text only.\nNames and terms the speaker uses: ${names}`;
     try {
-      const out = await providerCleanup(choice, system, text, person);
+      const out = await providerCleanup(choice, system, text, person, boxContext(draft));
       if (out.trim()) return keepCleaned(text, out);
     } catch (e) {
       if (p.cleanup.model) throw e;

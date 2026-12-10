@@ -252,17 +252,21 @@ elif [ -f "$UPPLIST" ]; then
   ok "Updates: job off (this checkout is yours to update; scripts/update-mac.sh goes back to the copy)"
 fi
 
-# Dictation: whisper.cpp with the large-v3-turbo model and the Silero voice detector, all on this Mac.
-command -v whisper-server >/dev/null || brew install whisper-cpp >/dev/null || echo "Dictation: install whisper-cpp with brew"
-M="$HOME/.taskdesk/models"; mkdir -p "$M"
-HF="https://huggingface.co/ggerganov/whisper.cpp/resolve/main"
-W="ggml-large-v3-turbo-q5_0.bin"
-[ -f "$M/$W" ] || { curl -fL -o "$M/$W.part" "$HF/$W" && mv "$M/$W.part" "$M/$W"; } || echo "Dictation: model download failed; run install.sh again"
-[ -f "$M/ggml-silero-v5.1.2.bin" ] || { curl -fL -o "$M/silero.part" "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin" && mv "$M/silero.part" "$M/ggml-silero-v5.1.2.bin"; } || echo "Dictation: voice detector download failed; run install.sh again"
-# AI clean-up of dictated text (filler words, self-corrections): llama.cpp with Qwen3-4B, also on this Mac (2.5 GB).
-command -v llama-server >/dev/null || brew install llama.cpp >/dev/null || echo "Dictation: install llama.cpp with brew (AI clean-up off)"
-Q="Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
-[ -f "$M/$Q" ] || { curl -fL -C - -o "$M/$Q.part" "https://huggingface.co/bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen_$Q" && mv "$M/$Q.part" "$M/$Q"; } || echo "Dictation: clean-up model download failed; run install.sh again"
+# Dictation: Apple Speech on this Mac by default (the desktop app, Settings › Voice), no download. WITH_DICTATION=1
+# installs the older local path as before: whisper.cpp with large-v3-turbo, the Silero voice detector and the Qwen3-4B
+# clean-up (about 3.5 GB). Settings › Voice also offers smaller local models that fit this Mac.
+if [ "${WITH_DICTATION:-0}" = 1 ]; then
+  command -v whisper-server >/dev/null || brew install whisper-cpp >/dev/null || echo "Dictation: install whisper-cpp with brew"
+  M="$HOME/.taskdesk/models"; mkdir -p "$M"
+  HF="https://huggingface.co/ggerganov/whisper.cpp/resolve/main"
+  W="ggml-large-v3-turbo-q5_0.bin"
+  [ -f "$M/$W" ] || { curl -fL -o "$M/$W.part" "$HF/$W" && mv "$M/$W.part" "$M/$W"; } || echo "Dictation: model download failed; run install.sh again"
+  [ -f "$M/ggml-silero-v5.1.2.bin" ] || { curl -fL -o "$M/silero.part" "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin" && mv "$M/silero.part" "$M/ggml-silero-v5.1.2.bin"; } || echo "Dictation: voice detector download failed; run install.sh again"
+  # AI clean-up of dictated text (filler words, self-corrections): llama.cpp with Qwen3-4B, also on this Mac (2.5 GB).
+  command -v llama-server >/dev/null || brew install llama.cpp >/dev/null || echo "Dictation: install llama.cpp with brew (AI clean-up off)"
+  Q="Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+  [ -f "$M/$Q" ] || { curl -fL -C - -o "$M/$Q.part" "https://huggingface.co/bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen_$Q" && mv "$M/$Q.part" "$M/$Q"; } || echo "Dictation: clean-up model download failed; run install.sh again"
+fi
 
 # 2. App: Electron with our main file, renamed to Taskdesk. Most updates change only the UI or the server (the open
 # window reloads itself), so the app is rebuilt only when its own files changed. Then it is built off to the side,

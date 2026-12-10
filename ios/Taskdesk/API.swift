@@ -343,6 +343,8 @@ struct ChatEvent: Codable, Identifiable, Equatable {
         var state: String
         var text: String?
         var error: String?
+        /// Dictated text sent before it was ready: a plain message, no audio (server voice.ts `asText`).
+        var asText: Bool?
     }
     /// An open question: the agent wants a written answer (ask_user `input`), with an optional placeholder.
     var input: AskInputSpec?
@@ -460,7 +462,9 @@ struct Me: Codable, Equatable {
     var caps: MeCaps? // what the server has set up (server/caps.ts); nil from an older server
     /// The mic shows: voice input is on and speech to text works on the server (caps.dictation). nil fields (an older
     /// server) count as yes, as before.
-    var micShown: Bool { voice != false && caps?.dictation != false }
+    /// The mic: voice input on, and speech to text somewhere: on this phone (Apple's, the default where it has it) or
+    /// on the server.
+    var micShown: Bool { voice != false && (caps?.dictation != false || SpeechToText.onDevice) }
 }
 
 /// What the server has set up (server/caps.ts). A missing field means an older server: show as before.
@@ -1109,11 +1113,13 @@ struct API {
 
     /// `note`: "option + note", the person's own text along with a picked option (server asks.ts withNote).
     /// `voice`: the id of a recording from `voice(wav:)`; `text` is then only the typed part (may be empty).
-    func reply(_ id: String, text: String, mode: String = "continue", askId: String? = nil, note: String? = nil, voice: String? = nil) async throws {
+    /// `voiceText`: the recording is dictated text sent before it was ready (a plain message, no audio).
+    func reply(_ id: String, text: String, mode: String = "continue", askId: String? = nil, note: String? = nil, voice: String? = nil, voiceText: Bool = false) async throws {
         var body: [String: Any] = ["text": text, "mode": mode]
         if let askId { body["askId"] = askId }
         if let note, !note.isEmpty { body["note"] = note }
         if let voice { body["voice"] = voice }
+        if voice != nil, voiceText { body["voiceText"] = true }
         _ = try await send("/api/tasks/\(id)/reply", method: "POST", body: body)
     }
 
@@ -1124,9 +1130,10 @@ struct API {
     /// `voice`: a recording as the task (`prompt` may be empty then; the title says "Voice message" until the transcript is in).
     /// `id`: picked by the app; it is also the send's Idempotency-Key (`newTaskKey`), so the same new task sent again (a
     /// try whose answer was lost, Open New task after "Not started", the voice outbox) never starts a second task.
-    func newTask(prompt: String, cwd: String, place: String? = nil, id: String? = nil, incognito: Bool = false, voice: String? = nil) async throws -> TaskItem {
+    func newTask(prompt: String, cwd: String, place: String? = nil, id: String? = nil, incognito: Bool = false, voice: String? = nil, voiceText: Bool = false) async throws -> TaskItem {
         var body: [String: Any] = ["prompt": prompt, "cwd": cwd]
         if let voice { body["voice"] = voice }
+        if voice != nil, voiceText { body["voiceText"] = true }
         if incognito { body["incognito"] = true }
         if let place, !incognito { body["place"] = place }
         if let id { body["id"] = id }
@@ -1151,6 +1158,15 @@ struct API {
         }
     }
 
+    /// The person's speech languages (Settings › Voice, GET /api/dictate), for Apple's speech to text on this phone.
+    /// Nil when Taskdesk cannot be reached (then the last known list counts).
+    func dictateLanguages() async -> [String]? {
+        guard let data = try? await send("/api/dictate", timeout: 4),
+              let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = o["languages"] as? [String] else { return nil }
+        return list
+    }
+
     /// Speech to text in Taskdesk (whisper.cpp). Empty when nothing was said.
     func dictate(wav: Data) async throws -> String {
         let (data, resp) = try await perform({
@@ -1171,10 +1187,15 @@ struct API {
     /// A voice message's recording (16 kHz mono WAV): saved in Taskdesk, which starts transcribing it at once. The id
     /// then goes with a reply or a new task; the phone never waits for the text. `key`: the recording's own
     /// Idempotency-Key (VoiceOutbox keeps one per recording), so a recording sent again is saved once.
-    func voice(wav: Data, key: String? = nil) async throws -> VoiceUpload {
+    /// `before`: dictation into a box: the box's text before the new text, for the clean-up.
+    func voice(wav: Data, key: String? = nil, before: String = "") async throws -> VoiceUpload {
         if API.viewOnly { throw APIError.viewOnly }
+        var q = URLComponents()
+        q.path = "/api/voice"
+        q.queryItems = [URLQueryItem(name: "lang", value: "auto")] + (before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : [URLQueryItem(name: "before", value: String(before.suffix(1500)))])
+        let path = q.string ?? "/api/voice?lang=auto"
         let (data, resp) = try await perform({
-            guard var r = request("/api/voice?lang=auto", method: "POST") else { return nil }
+            guard var r = request(path, method: "POST") else { return nil }
             r.setValue("audio/wav", forHTTPHeaderField: "content-type")
             r.timeoutInterval = 120
             return r
@@ -1187,10 +1208,19 @@ struct API {
         return try JSONDecoder().decode(VoiceUpload.self, from: data)
     }
 
+    /// A recording's text for the reply box (dictation, DictationJobs): Taskdesk waits up to 50 s for it, then says
+    /// "pending" and the app asks again. state: pending, done, empty or failed.
+    func voiceText(_ id: String) async throws -> (state: String, text: String, error: String?) {
+        let data = try await send("/api/voice/\(API.pathPart(id))/text", timeout: 70)
+        let o = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        return (o["state"] as? String ?? "failed", (o["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines), o["error"] as? String)
+    }
+
     /// The AI clean-up in Taskdesk (filler words, self-corrections, punctuation). `finish`: the text was made on this
     /// device (Apple's speech to text), so Taskdesk first gives it the person's dictionary and filler words.
-    func cleanup(_ text: String, finish: Bool = false) async throws -> String {
-        let body: [String: Any] = finish ? ["text": text, "finish": true] : ["text": text]
+    func cleanup(_ text: String, finish: Bool = false, before: String = "") async throws -> String {
+        var body: [String: Any] = finish ? ["text": text, "finish": true] : ["text": text]
+        if !before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { body["before"] = String(before.suffix(1500)) }
         let data = try await perform({
             guard var r = request("/api/dictate/cleanup", method: "POST", body: body) else { return nil }
             r.timeoutInterval = 10

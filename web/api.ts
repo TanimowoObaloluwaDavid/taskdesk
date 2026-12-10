@@ -370,12 +370,16 @@ export type PlaceStatus = { ok: boolean; error?: string; claude?: string; accoun
 export type Place = { id: string; name: string; ssh?: string; home?: string; /** the person's own Mac, through Taskdesk there */ mac?: boolean; default: boolean; tasks: number; status: PlaceStatus };
 
 export type Upload = { path: string; name: string; size: number };
-export type VoiceMeta = { id: string; seconds: number; state: 'pending' | 'done' | 'empty' | 'failed'; text?: string; error?: string };
+export type VoiceMeta = { id: string; seconds: number; state: 'pending' | 'done' | 'empty' | 'failed'; text?: string; error?: string; /** dictated text sent before it was ready: a plain message, no audio */ asText?: boolean };
 
 /** A voice message's recording: saved and transcribed by the service in the background (server/voice.ts). */
-async function voice(wav: Blob): Promise<{ id: string; seconds: number }> {
+async function voice(wav: Blob, draft?: { before: string; after: string }): Promise<{ id: string; seconds: number }> {
   if (viewOnly) throw new Error(VIEW_ONLY);
-  const res = await fetch('/api/voice?lang=auto', { method: 'POST', headers: { 'x-taskdesk': '1', 'content-type': 'audio/wav' }, body: wav });
+  // Dictation into a box: the box's text around the cursor goes along for the clean-up.
+  const q = new URLSearchParams({ lang: 'auto' });
+  if (draft?.before.trim()) q.set('before', draft.before);
+  if (draft?.after.trim()) q.set('after', draft.after);
+  const res = await fetch(`/api/voice?${q}`, { method: 'POST', headers: { 'x-taskdesk': '1', 'content-type': 'audio/wav' }, body: wav });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((data as { error?: string }).error ?? `HTTP ${res.status}`);
   return data as { id: string; seconds: number };
@@ -395,7 +399,7 @@ export type SpeechPrefs = {
   words: SpeechWord[];
   cleanup: { on: boolean; model: { provider: string; model: string } | null; prompt: string };
 };
-export type SpeechCloudId = 'openai' | 'openrouter' | 'xai' | 'elevenlabs' | 'custom';
+export type SpeechCloudId = 'openai' | 'openrouter' | 'gemini' | 'xai' | 'elevenlabs' | 'custom';
 export type SpeechModelRow = {
   id: string; name: string; description: string; size: number; license: string; languages: string[];
   benchmark?: { accuracy: Record<string, { grade: string; errorPercent: number }>; secondsPer30s: { cpu?: number | null; accelerated: number | null } };
@@ -498,13 +502,15 @@ export type SetupChecklist = { platform: 'mac' | 'server'; items: SetupItemView[
 const rawApi = {
   upload,
   voice,
+  /** Dictated text made on this computer (Apple Speech) cleaned up with the box's text around the cursor. */
+  cleanupDictated: async (text: string, draft: { before: string; after: string }) => (await call<{ text: string }>('POST', '/api/dictate/cleanup', { text, finish: true, ...draft })).text || text,
   /** Shared sounds for "Sound when a task needs you": list, add, the audio, remove. */
   sounds: () => call<SharedSound[]>('GET', '/api/sounds'),
   addSound,
   soundBytes,
   removeSound: (id: string) => call('DELETE', `/api/sounds/${encodeURIComponent(id)}`),
   /** Whether this Taskdesk has speech to text (voice messages need it). */
-  speech: () => call<{ installed: boolean }>('GET', '/api/dictate'),
+  speech: () => call<{ installed: boolean; off?: boolean }>('GET', '/api/dictate'),
   speechStatus: () => call<SpeechStatus>('GET', '/api/speech'),
   speechPrefs: (patch: Partial<SpeechPrefs>) => call<{ prefs: SpeechPrefs }>('POST', '/api/speech/prefs', patch),
   speechMachine: (patch: { acceleration?: 'auto' | 'cpu' | 'gpu'; unload?: number }) => call('POST', '/api/speech/machine', patch),
@@ -512,7 +518,9 @@ const rawApi = {
   speechKey: (provider: SpeechCloudId, value: string, url?: string) => call<{ hasKey: boolean }>('POST', '/api/speech/key', { provider, value, ...(url ? { url } : {}) }),
   speechOpenRouterModels: () => call<{ models: { id: string; name: string }[] }>('GET', '/api/speech/openrouter-models'),
   speechTest,
-  replyVoice: (id: string, text: string, mode: 'wait' | 'continue', askId: string | undefined, voice: string) => call('POST', `/api/tasks/${id}/reply`, { text, mode, askId, voice }, SEND_TIMEOUT_MS),
+  replyVoice: (id: string, text: string, mode: 'wait' | 'continue', askId: string | undefined, voice: string, asText = false) => call('POST', `/api/tasks/${id}/reply`, { text, mode, askId, voice, ...(asText ? { voiceText: true } : {}) }, SEND_TIMEOUT_MS),
+  /** A recording's text for the reply box (dictation, web/voicetext.ts): waits up to 50 s on the service. */
+  voiceText: (rec: string) => call<{ state: VoiceMeta['state']; text: string; error?: string }>('GET', `/api/voice/${encodeURIComponent(rec)}/text`, undefined, 70_000),
   /** "Transcribe again" on a voice message whose transcription failed (`event`: its chat row). */
   retryVoice: (id: string, event: string) => call<{ ok: true }>('POST', `/api/tasks/${id}/voice-retry`, { event }),
   /** Cancel on a voice message still transcribing: it stops, counts as failed (the agent gets the audio) and the task goes on. */
@@ -614,7 +622,7 @@ const rawApi = {
   clear: (id: string) => call<{ ok: boolean; already?: boolean }>('POST', `/api/tasks/${id}/clear`, {}),
   /** A task that waits for room starts on this server now (server/placement.ts). */
   startNow: (id: string) => call<{ ok: boolean }>('POST', `/api/tasks/${id}/start-now`, {}),
-  create: (body: { prompt: string; cwd: string; model: string; provider?: string; place?: string; id?: string; incognito?: boolean; voice?: string; /** repeat on this schedule (web/repeat.ts); the first run is now */ repeat?: { cron: string; about?: string }; /** the model's options (web/modeloptions.ts) */ traits?: Traits }) => call<Task>('POST', '/api/tasks', body),
+  create: (body: { prompt: string; cwd: string; model: string; provider?: string; place?: string; id?: string; incognito?: boolean; voice?: string; /** the voice is dictated text sent before it was ready (a plain message) */ voiceText?: boolean; /** repeat on this schedule (web/repeat.ts); the first run is now */ repeat?: { cron: string; about?: string }; /** the model's options (web/modeloptions.ts) */ traits?: Traits }) => call<Task>('POST', '/api/tasks', body),
   /** Hands a to-do to a new task: an own one (`id`) or one of a done card (`task` + `index`). The agent does it and ticks it. */
   todoTask: (todo: { id: string } | { task: string; index: number }, note?: string) => call<Task>('POST', '/api/tasks', { todo, ...(note?.trim() ? { prompt: note.trim() } : {}) }),
   /** `note`: the person's own text along with a picked option ("option + note", docs/cards.md). */

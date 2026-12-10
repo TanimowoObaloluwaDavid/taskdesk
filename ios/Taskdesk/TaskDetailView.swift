@@ -86,6 +86,8 @@ struct TaskDetailView: View {
     @State private var voice = VoiceNote()
     /// Voice messages on their way (and unsent ones with Retry): they show in the chat like the outbox.
     @ObservedObject private var voiceOutbox = VoiceOutbox.shared
+    /// Dictated texts still being written down (DictationJobs): they survive leaving the task.
+    @ObservedObject private var dictationJobs = DictationJobs.shared
 
     init(taskId: String, close: @escaping () -> Void = {}, next: (() -> Void)? = nil, openTask: @escaping (String) -> Void = { _ in }) {
         self.taskId = taskId
@@ -666,7 +668,9 @@ struct TaskDetailView: View {
             }
             #endif
         }
-        .onDisappear { poll?.invalidate() }
+        .onDisappear { poll?.invalidate(); DictationJobs.shared.hide(taskId) }
+        // A dictated text that is ready goes into the box while it shows (else into the saved draft, DictationJobs).
+        .onAppear { DictationJobs.shared.show(taskId) { said in draft = LiveSpeech.join(draft, said) } }
         // The phone changed networks: load the chat at once and again while the new path forms (MeshNet.changed).
         .onReceive(NotificationCenter.default.publisher(for: MeshNet.changed)) { _ in
             Task { @MainActor in
@@ -1047,6 +1051,7 @@ struct TaskDetailView: View {
         VStack(spacing: 4) {
             if let error { Text(error).font(.caption).foregroundStyle(Palette.danger) }
             DictationStatus(dictation: dictation, quietWhileRecording: true)
+            DictationJobStatus(box: taskId)
             if let q = quote {
                 QuoteBlock(quote: q.quote, onTap: { showQuoted(q.quote, id: q.eventId) }, onRemove: { withAnimation(.snappy) { quote = nil } })
                     .padding(.horizontal, 4)
@@ -1083,21 +1088,23 @@ struct TaskDetailView: View {
                     .background(Palette.surface, in: RoundedRectangle(cornerRadius: Composer.row / 2, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: Composer.row / 2, style: .continuous).strokeBorder(Palette.line, lineWidth: 1))
                 } else {
-                    // The I-beam: the text goes into the box to read and edit; the send button sends it.
-                    VoiceRecordingBar(voice: voice, dictation: dictation, edit: editVoice)
+                    // One pill: × · time · waveform · ✓. ✓ puts the text into the box to edit; while it is written
+                    // down ("Transcribing…" above the box), ↑ sends it once ready.
+                    VoiceRecordingBar(voice: voice, dictation: dictation, done: stopToBox)
                     .transition(.opacity)
                 }
                 // As in WhatsApp: the mic while no text is typed (attached files stay and go with the voice reply);
                 // the send button when there is something to send. Files alone: both, so they can go without a word.
                 let noText = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 // Voice input off (Settings › Behavior, the person's own): no mic, only the send button.
-                let mic = store.me?.micShown != false && (voice.phase == .locked || (noText && !sending && !dictation.busy))
+                // While a dictated text is still being written down, the send button shows: it sends it once ready.
+                // While recording, the pill's ✓ takes the mic's place.
+                let mic = store.me?.micShown != false && voice.phase == .idle && noText && !sending && !dictation.busy && !dictationJobs.working(taskId)
                 if mic {
-                    // While recording it is ↑: the voice message goes at once (sendVoice).
-                    VoiceMicButton(voice: voice, dictation: dictation, prepare: { focused = false; dictation.prefix = draft }, send: sendVoice, stop: editVoice)
+                    VoiceMicButton(voice: voice, dictation: dictation, prepare: { focused = false; dictation.prefix = draft }, stop: stopToBox)
                         .composerSlot()
                 }
-                if !mic || (!files.ready.isEmpty && voice.phase == .idle) {
+                if voice.phase == .idle && (!mic || !files.ready.isEmpty) {
                     Button {
                         if voice.phase == .locked { withAnimation { voice.reset() } }
                         Task { await sendDraft() }
@@ -1446,20 +1453,27 @@ struct TaskDetailView: View {
         outbox.removeAll { o in texts.contains(o.event.text ?? "") || (o.accepted && n > o.before) }
     }
 
-    /// "Edit as text" in the recording bar: the speech becomes text in the box, to read and edit before it is sent.
-    private func editVoice() {
-        withAnimation { voice.reset() }
-        Task { draft = dictation.boxText(await dictation.finish(api: store.api)) }
-    }
-
-    /// Send in the recording bar: the voice message goes at once, as in WhatsApp. The box empties, the bubble shows
-    /// in the chat, and the upload and the reply run in the background (VoiceOutbox); Taskdesk transcribes it and the
-    /// bubble shows the text when it is ready. Text typed before the recording goes along as the typed part, and so do
-    /// the ready attachments. Only silence: nothing is sent, the box keeps its text.
-    private func sendVoice() {
+    /// ✓ in the recording pill: the recording stops and its text comes into the box to edit (DictationJobs: it goes on
+    /// when the person leaves the task, and then waits in the task's saved draft).
+    private func stopToBox() {
         withAnimation { voice.reset() }
         guard let file = dictation.finishRecording() else { return }
-        let typed = dictation.prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = taskId
+        DictationJobs.shared.start(box: id, file: file, heard: dictation.lastHeard, before: draft, api: store.api) { said in
+            Drafts.set(id, LiveSpeech.join(Drafts.get(id), said))
+        }
+    }
+
+    /// Send while dictated text is still being written down (↑ in the recording bar, or the send button while
+    /// "Transcribing…"): the box goes now with the dictated text once it is ready. The chat shows the message at once
+    /// ("Transcribing…"); VoiceOutbox sends it in the background, so leaving the task loses nothing. Text typed in the
+    /// box and the ready attachments go along. Only silence: nothing is sent, the box keeps its text.
+    private func sendDictated() {
+        withAnimation { voice.reset() }
+        var recs = DictationJobs.shared.take(taskId).map { (file: $0.file, heard: $0.heard, voiceId: $0.voiceId) }
+        if dictation.state == .recording, let file = dictation.finishRecording() { recs.append((file, dictation.lastHeard, nil)) }
+        guard !recs.isEmpty else { return }
+        let typed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let sentFiles = files.ready.map(\.id)
         // The quote goes first (Quotes.with), the files' list after the text.
         let text = files.compose(Quotes.with(typed, quote?.quote))
@@ -1472,16 +1486,21 @@ struct TaskDetailView: View {
         let askId = focusedAsk?.id
         let answers = [askId, dockDone?.id].compactMap { $0 }
         repliedCards.formUnion(answers)
-        voiceOutbox.send(taskId: taskId, file: file, typed: text, askId: askId, store: store) { message in
-            repliedCards.subtract(answers)
-            self.error = tr("Voice message not sent: {error}", ["error": message])
+        // Several recordings (rare): the typed text goes with the first, each its own message in order.
+        for (i, r) in recs.enumerated() {
+            voiceOutbox.send(taskId: taskId, file: r.file, typed: i == 0 ? text : "", askId: i == 0 ? askId : nil, store: store,
+                             asText: true, heard: r.heard, voiceId: r.voiceId) { message in
+                repliedCards.subtract(answers)
+                self.error = tr("Not sent: {error}", ["error": message])
+            }
         }
         if askId != nil { decided(tr("Sent")) }
     }
 
     /// Send while you dictate: first the full transcription and clean-up, then that text goes out (never the raw live text).
     private func sendDraft() async {
-        if dictation.state == .recording || dictation.busy {
+        if dictation.state == .recording || dictationJobs.working(taskId) { return sendDictated() }
+        if dictation.busy {
             sending = true
             let said = await dictation.finish(api: store.api)
             draft = dictation.boxText(said)

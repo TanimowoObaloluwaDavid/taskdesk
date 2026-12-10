@@ -1,15 +1,33 @@
-// Voice messages in the reply box and the new-task box: record, send at once, Taskdesk transcribes afterwards. The
-// chat shows the message as a voice bubble ("Transcribing…", then the text). See web/voice.ts and server/voice.ts.
+// Dictation in the reply box and the new-task box: the mic records, the text comes into the box to edit (voicetext.ts),
+// and Send while recording or transcribing sends the text once it is ready. Older voice messages show as a voice bubble
+// ("Transcribing…", then the text). See web/voice.ts, web/voicetext.ts and server/voice.ts.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type VoiceMeta } from "./api.ts";
 import { I } from "./icons.tsx";
 import { Button } from "./ui/parts.tsx";
 import { askSpeechAgain, clock, micErrorHere, Recorder, voiceBubble, type Recording } from "./voice.ts";
+import { clearError, dropWorking, errorOf, watch as watchDictation, working } from "./voicetext.ts";
 import { getLang, translate, useT } from "./i18n.ts";
 
-let speech: Promise<boolean> | null = null;
+/** Speech to text for this person: works (`ready`), not set up anywhere yet (`setup`: the mic leads to Settings › Voice),
+ *  or voice input turned off (`off`: no mic). Apple Speech in the desktop app on a Mac counts as ready even when the
+ *  service has no speech to text. */
+type SpeechState = "ready" | "setup" | "off";
+let speech: Promise<SpeechState> | null = null;
 /** The last answer, so a box that opens again shows the mic at once (no pop-in). */
 let speechOk = false;
+let speechState: SpeechState = "off";
+type DesktopApple = { appleSpeech?: () => Promise<{ on: boolean }> };
+const appleOn = () => {
+  const d = (window as Window & { taskdeskApp?: DesktopApple }).taskdeskApp;
+  return d?.appleSpeech ? d.appleSpeech().then((x) => !!x?.on, () => false) : Promise.resolve(false);
+};
+async function askSpeech(): Promise<SpeechState> {
+  const s = await api.speech();
+  if (s.off) return "off";
+  if (s.installed || (await appleOn())) return "ready";
+  return "setup";
+}
 /** When the service was last asked (askSpeechAgain). */
 let speechAt = 0;
 /** Sent when the person turns voice input on or off. */
@@ -18,17 +36,24 @@ export const VOICE_SETTING = "taskdesk:voice-setting";
  *  Asked once per page load, and again when it may have changed: the voice switch, a reconnect to the service (an
  *  install restarts it) and the window coming back (focus, visible again; askSpeechAgain), so the mic shows up after
  *  dictation was set up without a reload. */
-function useVoiceAvailable(): boolean {
-  const [ok, setOk] = useState(() => speechOk && Recorder.supported());
+function useVoiceAvailable(): SpeechState {
+  const [state, setState] = useState<SpeechState>(() => (Recorder.supported() ? speechState : "off"));
   useEffect(() => {
     if (!Recorder.supported()) return;
     let live = true;
     const check = () => {
       if (!speech) {
         speechAt = Date.now();
-        speech = api.speech().then((s) => (speechOk = !!s.installed), () => speechOk);
+        speech = askSpeech().then(
+          (v) => {
+            speechState = v;
+            speechOk = v === "ready";
+            return v;
+          },
+          () => speechState,
+        );
       }
-      void speech.then((v) => live && setOk(v));
+      void speech.then((v) => live && setState(v));
     };
     const again = () => {
       // Several boxes hear the same event: one request for all of them.
@@ -53,11 +78,13 @@ function useVoiceAvailable(): boolean {
       document.removeEventListener("visibilitychange", back);
     };
   }, []);
-  return ok;
+  return state;
 }
 
 export type Voice = {
   available: boolean;
+  /** Speech to text is not set up yet: the mic leads to Settings › Voice. */
+  setup: boolean;
   recording: boolean;
   started: number;
   levels: number[];
@@ -71,7 +98,8 @@ export type Voice = {
 
 /** The recorder of one box. `onToggleStop`: what the key or the mic does when it stops a recording (send it). */
 export function useVoice(onToggleStop: (r: Recording | null) => void): Voice {
-  const available = useVoiceAvailable();
+  const speechNow = useVoiceAvailable();
+  const available = speechNow === "ready";
   const rec = useRef<Recorder | null>(null);
   const [recording, setRecording] = useState(false);
   const [levels, setLevels] = useState<number[]>([]);
@@ -115,7 +143,7 @@ export function useVoice(onToggleStop: (r: Recording | null) => void): Voice {
   }, [start, stop]);
   // A recording never outlives its box.
   useEffect(() => () => rec.current?.cancel(), []);
-  return { available, recording, started, levels, error, start, stop, cancel, toggle };
+  return { available, setup: speechNow === "setup", recording, started, levels, error, start, stop, cancel, toggle };
 }
 
 /** ⌃⌥R in a box: start a voice message, again: send it. */
@@ -133,6 +161,19 @@ export const VOICE_CANCEL = "taskdesk:voice-cancel";
 /** The mic in the box's bar: starts a voice message. */
 export function VoiceMic({ voice }: { voice: Voice }) {
   const tr = useT();
+  if (voice.setup && !voice.recording)
+    return (
+      <button
+        type="button"
+        className="icon-btn sm voice-mic voice-setup"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => (location.hash = "#/settings/voice")}
+        data-tip={tr("Speech to text is not set up: Apple Speech on your Mac or iPhone, a cloud key (Gemini is free to start) or a model that fits this computer · Settings › Voice")}
+        aria-label={tr("Set up speech to text")}
+      >
+        <I.mic />
+      </button>
+    );
   if (!voice.available || voice.recording) return null;
   return (
     <button
@@ -141,15 +182,16 @@ export function VoiceMic({ voice }: { voice: Voice }) {
       data-hint="voice"
       onMouseDown={(e) => e.preventDefault()}
       onClick={() => void voice.start()}
-      data-tip={voice.error ?? tr("Voice message: talk, then send at once; Taskdesk writes it down · ⌃⌥R")}
-      aria-label={tr("Record a voice message")}
+      data-tip={voice.error ?? tr("Dictate: talk, the text comes into the box to edit · ⌃⌥R")}
+      aria-label={tr("Dictate")}
     >
       <I.mic />
     </button>
   );
 }
 
-/** In place of the text box while recording: delete, the time, the live waveform. The box's send button sends it. */
+/** The pill in the box's bottom row while recording, in place of the send button: × deletes the recording, the time,
+ *  the live waveform, and ✓ stops it: the speech is transcribed and cleaned up and comes into the box to edit. */
 export function VoiceBar({ voice }: { voice: Voice }) {
   const tr = useT();
   const [now, setNow] = useState(Date.now());
@@ -159,14 +201,16 @@ export function VoiceBar({ voice }: { voice: Voice }) {
   }, []);
   const s = Math.max(0, (now - voice.started) / 1000);
   return (
-    <div className="voice-bar" role="status" aria-label={tr("Recording a voice message")}>
-      <button type="button" className="icon-btn sm voice-bin" onClick={voice.cancel} data-tip={tr("Delete the recording · esc")} aria-label={tr("Delete the recording")}>
-        <I.trash />
+    <div className="voice-bar voice-pill" role="status" aria-label={tr("Dictating")}>
+      <button type="button" className="icon-btn sm voice-bin" onMouseDown={(e) => e.preventDefault()} onClick={voice.cancel} data-tip={tr("Delete the recording · esc")} aria-label={tr("Delete the recording")}>
+        <I.close />
       </button>
       <span className="voice-dot" />
       <span className="voice-clock">{clock(s)}</span>
       <Bars levels={voice.levels} />
-      <span className="voice-tip">{tr("↵ send")}</span>
+      <button type="button" className="send voice-done" onMouseDown={(e) => e.preventDefault()} onClick={voice.toggle} data-tip={tr("Done: the text comes into the box to edit · ↵")} aria-label={tr("Stop and put the text in the box")}>
+        <I.check />
+      </button>
     </div>
   );
 }
@@ -242,7 +286,7 @@ function StillWave({ id, seconds, done = 0 }: { id: string; seconds: number; don
 /** The head of a voice message in the chat: mic, waveform, length, and where the text is. `onRetry`: "Transcribe
  *  again" on a message whose transcription failed or heard nothing (the service transcribes the saved recording).
  *  `onCancel`: Cancel while it transcribes (the engine stops, the agent gets the audio, the task goes on; #1238). */
-export function VoiceHead({ voice, onRetry, onCancel }: { voice: VoiceMeta; onRetry?: () => Promise<unknown>; onCancel?: () => Promise<unknown> }) {
+export function VoiceHead({ voice, onRetry, onCancel, dictated = false }: { voice: VoiceMeta; onRetry?: () => Promise<unknown>; onCancel?: () => Promise<unknown>; /** dictated text sent before it was ready: one quiet line, no audio */ dictated?: boolean }) {
   const tr = useT();
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState<string | null>(null);
@@ -284,10 +328,10 @@ export function VoiceHead({ voice, onRetry, onCancel }: { voice: VoiceMeta; onRe
       <span className="voice-state">{tr("Transcribed")}</span>
     );
   // Shown at once while it still uploads (no id yet): nothing to play then.
-  const canPlay = voice.id !== "local";
+  const canPlay = voice.id !== "local" && !dictated;
   const player = usePlayer(voice.id);
   return (
-    <div className={`voice-head ${voice.state}`}>
+    <div className={`voice-head ${voice.state}${dictated ? " dictated" : ""}`}>
       {canPlay ? (
         <button
           type="button"
@@ -303,8 +347,8 @@ export function VoiceHead({ voice, onRetry, onCancel }: { voice: VoiceMeta; onRe
           <I.mic />
         </span>
       )}
-      <StillWave id={voice.id} seconds={voice.seconds} done={player.at / Math.max(0.1, voice.seconds)} />
-      <span className="voice-len">{clock(player.on || player.at ? player.at : voice.seconds)}</span>
+      {!dictated && <StillWave id={voice.id} seconds={voice.seconds} done={player.at / Math.max(0.1, voice.seconds)} />}
+      {!dictated && <span className="voice-len">{clock(player.on || player.at ? player.at : voice.seconds)}</span>}
       {state}
       {canCancel && (
         <Button
@@ -332,6 +376,39 @@ export function VoiceHead({ voice, onRetry, onCancel }: { voice: VoiceMeta; onRe
           {tr("Transcribe again")}
         </Button>
       )}
+    </div>
+  );
+}
+
+/** How many texts of this box are still being written down (voicetext.ts), and its last error. */
+export function useDictation(box: string): { working: number; error: string | null } {
+  const [, setTick] = useState(0);
+  useEffect(() => watchDictation(() => setTick((n) => n + 1)), []);
+  return { working: working(box), error: errorOf(box) };
+}
+
+/** The pill in the box's bottom row while its dictated text is being written down: × drops it, "Transcribing…";
+ *  the send button next to it sends the text once it is ready. Or why it failed. */
+export function DictationState({ box }: { box: string }) {
+  const tr = useT();
+  const d = useDictation(box);
+  if (!d.working && !d.error) return null;
+  if (!d.working)
+    return (
+      <div className="voice-pill voice-error" role="alert" data-tip={d.error ?? undefined}>
+        <button type="button" className="icon-btn sm" onMouseDown={(e) => e.preventDefault()} onClick={() => clearError(box)} aria-label={tr("Close")}>
+          <I.close />
+        </button>
+        <span className="voice-pill-text">{tr("Not transcribed: {error}", { error: d.error ?? "" })}</span>
+      </div>
+    );
+  return (
+    <div className="voice-pill dictation-state" role="status" data-tip={tr("↵ sends it when ready")}>
+      <button type="button" className="icon-btn sm" onMouseDown={(e) => e.preventDefault()} onClick={() => dropWorking(box)} data-tip={tr("Drop the dictated text")} aria-label={tr("Drop the dictated text")}>
+        <I.close />
+      </button>
+      <span className="spin" aria-hidden="true" />
+      <span className="voice-pill-text">{tr("Transcribing…")}</span>
     </div>
   );
 }

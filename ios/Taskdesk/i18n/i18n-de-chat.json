@@ -238,5 +238,12 @@
  "Model": "Modell",
  "Could not load the models: {error}": "Die Modelle ließen sich nicht laden: {error}",
  "Connect a model": "Modell verbinden",
- "No AI model is connected yet. Connect one (a Claude account, Codex, OpenRouter or a local model), then reply to go on.": "Noch ist kein KI-Modell verbunden. Verbinde eins (ein Claude-Konto, Codex, OpenRouter oder ein lokales Modell), dann antworte, damit es weitergeht."
+ "No AI model is connected yet. Connect one (a Claude account, Codex, OpenRouter or a local model), then reply to go on.": "Noch ist kein KI-Modell verbunden. Verbinde eins (ein Claude-Konto, Codex, OpenRouter oder ein lokales Modell), dann antworte, damit es weitergeht.",
+ "The transcription failed.": "Die Transkription ist fehlgeschlagen.",
+ "The transcription takes too long.": "Die Transkription dauert zu lange.",
+ "↑ sends it when ready": "↑ sendet ihn, sobald fertig",
+ "Drop the dictated text": "Diktierten Text verwerfen",
+ "Not transcribed: {error}": "Nicht transkribiert: {error}",
+ "Stops the recording; the text comes into the box to edit": "Stoppt die Aufnahme; der Text kommt zum Bearbeiten ins Feld",
+ "Could not transcribe": "Konnte nicht transkribieren"
 }

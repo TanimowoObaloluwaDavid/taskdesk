@@ -68,6 +68,8 @@ final class Dictation: ObservableObject {
     private var heardSpeech: Bool { loudTicks >= 4 }
     /// Text that was in the box when the recording started; the dictated text goes after it.
     var prefix = ""
+    /// The live text of the last recording finishRecording took (Apple's speech to text reads its language from it).
+    private(set) var lastHeard = ""
     private var finishing: Task<String?, Never>?
 
     /// The box text after dictation: the text from before plus what you said.
@@ -176,6 +178,7 @@ final class Dictation: ObservableObject {
         liveTranscriber = nil
         MediaAudio.shared.end(.dictation) // deactivates unless a video or voice note still plays
         let said = heardSpeech || !live.trimmingCharacters(in: .whitespaces).isEmpty
+        lastHeard = live
         live = ""
         state = .idle
         guard said else { try? FileManager.default.removeItem(at: file); return nil }
@@ -217,7 +220,8 @@ final class Dictation: ObservableObject {
             engine = .apple
             let heard = await liveFinal.value
             do {
-                let locale = AppleSpeech.locale(chosen: LiveText.shared.locale, heard: heard)
+                await LiveText.shared.refreshLanguages(api)
+                let locale = AppleSpeech.locale(chosen: LiveText.shared.locale, heard: heard, languages: LiveText.shared.speechLanguages)
                 raw = try await AppleSpeech.transcribe(file: file, locale: locale) { [weak self] on in self?.downloadingModel = on }
             } catch {
                 lastError = error

@@ -3,7 +3,8 @@ import { withFace } from "./botface.ts";
 import { BotFace, parseFace } from "./BotFace.tsx";
 import { deferSend, keptKey, RefChips, useAttachments } from "./Attach.tsx";
 import { deleteRef, dropRef, goneRefs, imageRef, insertRef, parseFileLine, refParts } from "./imagerefs.ts";
-import { useVoice, VoiceBar, VoiceHead, VoiceMic, VOICE_CANCEL, VOICE_RETRY, isVoiceCancelKey, isVoiceKey, isVoiceRetryKey } from "./Voice.tsx";
+import { DictationState, useDictation, useVoice, VoiceBar, VoiceHead, VoiceMic, VOICE_CANCEL, VOICE_RETRY, isVoiceCancelKey, isVoiceKey, isVoiceRetryKey } from "./Voice.tsx";
+import { around, dictate, insertAt, showBox, takeWorking, type Dictated } from "./voicetext.ts";
 import { cancelableVoice, retryableVoice, type Recording } from "./voice.ts";
 import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { newMarkIndex, readSeen, saveSeen, seenNow } from "./newmark.ts";
@@ -451,8 +452,13 @@ function UserMsg({ text, author, label, voice, onVoiceRetry, onVoiceCancel, chil
   const other = files.filter((f) => !media.includes(f) && !shots.has(f));
   // A teammate's message reads like the agent's (no bubble, a small name above); only my own keeps the bubble.
   const fromOther = !!author && author !== myId();
+  // Dictated text sent before it was ready (voicetext.ts): a plain message, "Transcribing…" until the text is there.
+  // While it is written down it looks like a voice message (mic, wave, "Transcribing…", lines where the text comes);
+  // then it is a plain message.
+  const dictated = !!voice?.asText;
+  const asVoice = !!voice && (!dictated || voice.state === "pending");
   return (
-    <div className={`msg-user${voice ? ` voice ${voice.state}` : ""}${fromOther ? " other" : ""}`}>
+    <div className={`msg-user${asVoice && voice ? ` voice ${voice.state}` : ""}${dictated ? " dictated" : ""}${fromOther ? " other" : ""}`}>
       {fromOther && !label && (
         <div className="msg-author">
           <Avatar person={author} size={14} /> {personName(author)}
@@ -461,7 +467,7 @@ function UserMsg({ text, author, label, voice, onVoiceRetry, onVoiceCancel, chil
       {label && (
         <div className="msg-author">{label}</div>
       )}
-      {voice && <VoiceHead voice={voice} onRetry={onVoiceRetry} onCancel={onVoiceCancel} />}
+      {voice && (!dictated || voice.state !== "done") && <VoiceHead voice={voice} onRetry={onVoiceRetry} onCancel={onVoiceCancel} dictated={dictated && !asVoice} />}
       {quote && <QuoteBlock quote={quote} source={quoteSource?.(quote)} onClick={onQuote ? () => onQuote(quote) : undefined} />}
       {body && (
         <div className="msg-body" onClick={openRef}>
@@ -1552,7 +1558,8 @@ export function Chat(props: {
     full?: () => Promise<string>,
   ) => Promise<void>;
   /** A voice message: shows at once, sent in the background; the service transcribes it (`text`: the typed part). */
-  onVoice: (rec: Recording, text: string, mode: "wait" | "continue", askId?: string, full?: () => Promise<string>) => void;
+  /** Send while dictated text is still being written down (voicetext.ts): it goes with the typed text once ready. */
+  onDictated: (take: Dictated, text: string, mode: "wait" | "continue", askId?: string, full?: () => Promise<string>) => void;
   /** `card`: the question card the command is on (none: a shell block's Run in a message). */
   onCommand: (c: Command, card?: CardRef) => void;
   /** Fork before this message: the new task shows and opens at once. */
@@ -2070,9 +2077,33 @@ export function Chat(props: {
     );
   };
 
-  // A voice message: the mic (or ⌃⌥R) records, Send (↵ or ⌃⌥R) sends it at once with the typed text and files.
-  const sendVoice = (rec: Recording | null) => {
-    if (!rec) return;
+  // Dictation (voicetext.ts): the mic (or ⌃⌥R) records; stopping it (mic, ✓, ⌃⌥R) puts the text into the box at the
+  // cursor once it is written down. Send (↵) while recording or transcribing sends the box with the text when it is ready.
+  const toBox = (rec: Recording | null) => {
+    const el = composerRef.current;
+    if (rec) dictate(task.id, rec, around(el, document.activeElement === el));
+  };
+  const voice = useVoice(toBox);
+  const dictation = useDictation(task.id);
+  // A text that is ready goes in where the cursor is (else at the end); with the box closed or another task open it
+  // goes into this task's saved draft (voicetext.ts).
+  useEffect(
+    () =>
+      showBox(task.id, (said) => {
+        const el = composerRef.current;
+        setDraft((cur) => {
+          const at = el && document.activeElement === el ? el.selectionStart : cur.length;
+          const r = insertAt(cur, at, said);
+          requestAnimationFrame(() => {
+            const box = composerRef.current;
+            if (box && document.activeElement === box) box.setSelectionRange(r.caret, r.caret);
+          });
+          return r.text;
+        });
+      }),
+    [task.id],
+  );
+  const sendDictated = (take: Dictated) => {
     const typed = withQuote(draft.trim(), quote);
     // The reply box stays open for the next message (esc leaves it), unless the reply decided a waiting task (App's `decided` closes it).
     keepComposing();
@@ -2081,16 +2112,15 @@ export function Chat(props: {
     stick.current = true;
     const mode = asking ? "wait" : "continue";
     const askId = asking ? undefined : focused?.id;
-    deferSend(files, typed, (t, full) => props.onVoice(rec, t, mode, askId, full));
+    deferSend(files, typed, (t, full) => props.onDictated(take, t, mode, askId, full));
   };
-  const voice = useVoice(sendVoice);
   const voiceRef = useRef(voice);
   voiceRef.current = voice;
   // ⌃⌥R anywhere in the chat: open the reply box and record; again: send.
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
       const v = voiceRef.current;
-      // While recording: ↵ sends (with the typed text and files), esc deletes the recording.
+      // While recording: ↵ is the pill's ✓ (the text comes into the box), esc deletes the recording.
       if (v.recording && (e.key === "Enter" || e.key === "Escape") && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         e.stopPropagation();
@@ -2122,11 +2152,16 @@ export function Chat(props: {
     if (!composing && voiceRef.current.recording) voiceRef.current.cancel();
   }, [composing]);
 
-  const send = () => {
+  const send = async () => {
     // Offline (view only): the reply box still takes text, kept as this task's draft; it goes out only when the
     // service is back, by the person's own send (#1185).
     if (isViewOnly()) return flashNote(tr("Offline: your reply stays in the box. Send it once Taskdesk is reachable again."));
-    if (voice.recording) return void voice.stop().then(sendVoice);
+    if (voice.recording) {
+      const rec = await voice.stop();
+      if (rec) dictate(task.id, rec, around(composerRef.current, document.activeElement === composerRef.current));
+    }
+    const take = takeWorking(task.id);
+    if (take) return sendDictated(take);
     if (!canSend) return;
     const own = asking ? null : slashAction(draft.trim(), slashes);
     if (own) return runSlash(own.slash, own.args);
@@ -2146,6 +2181,9 @@ export function Chat(props: {
     const askId = command ? undefined : focused?.id;
     deferSend(files, typed, (t, full) => void props.onReply(t, "continue", askId, full));
   };
+
+  const sendRef = useRef(send);
+  sendRef.current = send;
 
   const live = task.status !== "archived";
   // Reactions (reactions.ts): whoever may write in the thread; the server checks it again.
@@ -3006,8 +3044,6 @@ export function Chat(props: {
             />
             {/* Attached images sit under the text (the chips in the text name them). */}
             {files.chips}
-            {/* The typed text and the files stay in view while recording: they go with the voice message. */}
-            {voice.recording && <VoiceBar voice={voice} />}
             {voice.error && !voice.recording && <div className="voice-error">{voice.error}</div>}
             <div className="composer-bar">
               <span className="composer-meta">
@@ -3020,7 +3056,6 @@ export function Chat(props: {
                 >
                   <I.clip />
                 </button>
-                <VoiceMic voice={voice} />
                 {/* The model and its reasoning, in the reply box (T3 Code's composer control). */}
                 <ModelTrigger task={task} align="start" />
                 {task.chrome && <span className="chip tiny">Chrome</span>}
@@ -3042,7 +3077,12 @@ export function Chat(props: {
                 >
                   <I.shrink />
                 </button>
-                {task.busy && !draft.trim() && !files.items.length && !voice.recording ? (
+                {/* Dictation as one pill next to the send button: recording (× · time · wave · ✓), then
+                    "Transcribing…" until the text is in the box; ↵ meanwhile sends it once it is ready. */}
+                {voice.recording ? <VoiceBar voice={voice} /> : <DictationState box={task.id} />}
+                {/* The mic sits next to the send button; while its text is written down the pill takes its place. */}
+                {!dictation.working && <VoiceMic voice={voice} />}
+                {voice.recording ? null : task.busy && !draft.trim() && !files.items.length && !dictation.working ? (
                   <button
                     type="button"
                     className="send stop"
@@ -3057,9 +3097,9 @@ export function Chat(props: {
                   <button
                     type="button"
                     className="send"
-                    disabled={!canSend && !voice.recording}
-                    onClick={() => send()}
-                    data-tip={voice.recording ? tr("Send the voice message now; Taskdesk writes it down · ↵") : asking ? tr("Ask · ↵ (⇧↵ new line, esc closes)") : focused ? tr("Answer this card · ↵ (⇧↵ new line, esc closes)") : tr("Send · ↵ (⇧↵ new line, esc closes)")}
+                    disabled={!canSend && !dictation.working}
+                    onClick={() => void send()}
+                    data-tip={dictation.working ? tr("Send: the dictated text goes once it is written down · ↵") : asking ? tr("Ask · ↵ (⇧↵ new line, esc closes)") : focused ? tr("Answer this card · ↵ (⇧↵ new line, esc closes)") : tr("Send · ↵ (⇧↵ new line, esc closes)")}
                     aria-label={tr("Send")}
                   >
                     <I.arrowUp />

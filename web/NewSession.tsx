@@ -10,8 +10,8 @@ import { ModelPicker, optionsOf } from './ModelPicker.tsx';
 import { triggerDetail, validTraits, type Traits } from './modeloptions.ts';
 import { stickyTraits } from './modelpicker.ts';
 import { I } from './icons.tsx';
-import { useVoice, VoiceBar, VoiceMic, isVoiceKey } from './Voice.tsx';
-import type { Recording } from './voice.ts';
+import { DictationState, useDictation, useVoice, VoiceBar, VoiceMic, isVoiceKey } from './Voice.tsx';
+import { around, dictate, insertAt, joinSaid, showBox, takeWorking } from './voicetext.ts';
 import { folderName, tildify } from './md.tsx';
 import { PlacePicker, placeName, usePlaces } from './Places.tsx';
 import { myId } from './team.ts';
@@ -278,16 +278,36 @@ export function NewSession({ onCancel, onStart, error: startError, developer = t
   }, [prompt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Instant: the task shows and opens at once; uploads still running and the create call go on in the background.
-  // A voice message as the task: the task starts at once, Taskdesk writes the words down afterwards.
-  const voice = useVoice((rec) => rec && submit(rec));
+  // Dictation (voicetext.ts): stopping the mic puts the text into the box at the cursor; Start while recording or
+  // transcribing starts the task at once and its text follows when it is written down.
+  const voice = useVoice((rec) => {
+    if (rec) dictate('new', rec, around(textRef.current, document.activeElement === textRef.current));
+  });
+  const dictation = useDictation('new');
   const voiceRef = useRef(voice);
   voiceRef.current = voice;
+  useEffect(
+    () =>
+      showBox('new', (said) => {
+        const el = textRef.current;
+        setPrompt((cur) => {
+          const r = insertAt(cur, el && document.activeElement === el ? el.selectionStart : cur.length, said);
+          requestAnimationFrame(() => {
+            const box = textRef.current;
+            if (box && document.activeElement === box) box.setSelectionRange(r.caret, r.caret);
+          });
+          return r.text;
+        });
+      }),
+    [],
+  );
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
       const v = voiceRef.current;
       if (v.recording && (e.key === 'Enter' || e.key === 'Escape') && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         e.stopPropagation();
+        // ↵ is the pill's ✓: the text comes into the box.
         if (e.key === 'Enter') v.toggle();
         else v.cancel();
         return;
@@ -301,8 +321,12 @@ export function NewSession({ onCancel, onStart, error: startError, developer = t
     return () => window.removeEventListener('keydown', on, true);
   }, []);
 
-  const submit = (rec?: Recording) => {
-    if (!rec && voice.recording) return void voice.stop().then((r) => r && submit(r));
+  const submit = async () => {
+    if (voice.recording) {
+      const rec = await voice.stop();
+      if (rec) dictate('new', rec, around(textRef.current, document.activeElement === textRef.current));
+    }
+    const said = dictation.working > 0 || voice.recording;
     const text = plainRefs(prompt).trim();
     if (privateOn && canPrivate()) {
       if (!text) return;
@@ -320,9 +344,10 @@ export function NewSession({ onCancel, onStart, error: startError, developer = t
       onCancel();
       return;
     }
-    if ((!text && !rec) || (!incognito && cwd !== AUTO_FOLDER && !info?.exists)) return;
+    if ((!text && !said) || (!incognito && cwd !== AUTO_FOLDER && !info?.exists)) return;
     const cron = !incognito ? toCron(repeat) : null;
-    if (cron && rec) return setPrivateError(tr('A task that repeats needs written words: type the task, or turn Repeat off.'));
+    if (cron && said) return setPrivateError(tr('A task that repeats needs written words: wait for the dictated text, or turn Repeat off.'));
+    const take = takeWorking('new');
     // Incognito runs on a Claude model only.
     const useModel = resolveSessionModel(picked, defaultModel, incognito);
     const id = newTaskId();
@@ -331,7 +356,7 @@ export function NewSession({ onCancel, onStart, error: startError, developer = t
     const firstLine = text.split('\n')[0] ?? '';
     const task: Task = {
       id,
-      title: (firstLine.length > 80 ? `${firstLine.slice(0, 77)}…` : firstLine) || (rec ? tr('Voice message') : tr('New task')),
+      title: (firstLine.length > 80 ? `${firstLine.slice(0, 77)}…` : firstLine) || tr('New task'),
       prompt: text,
       cwd: incognito || cwd === AUTO_FOLDER ? '~' : cwd,
       model: useModel?.model ?? '',
@@ -360,22 +385,29 @@ export function NewSession({ onCancel, onStart, error: startError, developer = t
       write('last-place', placeId);
     }
     write('new-draft', null);
-    if (rec) {
+    if (take) {
       setPrompt('');
       onStart({
         task,
         text,
         ...(project ? { project } : {}),
-        voice: { id: 'local', seconds: rec.seconds, state: 'pending' },
+        voice: { id: 'local', seconds: take?.seconds ?? 0, state: 'pending', asText: true },
+        // With Taskdesk transcribing, the service waits for the text (voiceText); with Apple Speech here, the app does.
         create: async () => {
-          const v = await api.voice(rec.wav);
-          return api.create({ ...body, prompt: await compose(text), voice: v.id });
+          const rec = await take.rec;
+          if (rec) return api.create({ ...body, prompt: await compose(text), voice: rec, voiceText: true });
+          const all = joinSaid(text, await take.text());
+          if (!all) throw new Error(tr('Nothing heard'));
+          return api.create({ ...body, prompt: await compose(all) });
         },
       });
       return;
     }
     onStart({ task, text, ...(project ? { project } : {}), create: async () => api.create({ ...body, prompt: await compose(text) }) });
   };
+
+  const submitRef = useRef(submit);
+  submitRef.current = submit;
 
   const togglePrivate = () => {
     setPrivateOn((v) => !v);
@@ -571,14 +603,11 @@ export function NewSession({ onCancel, onStart, error: startError, developer = t
                   });
                 }}
               />
-              {/* The typed text and the files stay in view while recording: they go with the voice message. */}
-              {voice.recording && <VoiceBar voice={voice} />}
               <div className="composer-bar">
                 <span className="bar-left">
                   <button type="button" className="icon-btn sm" onClick={files.pick} data-tip={tr('Attach files (or drop or paste them)')} aria-label={tr('Attach files')}>
                     <I.clip />
                   </button>
-                  {!privateOn && <VoiceMic voice={voice} />}
                   {!incognito && developer && <button type="button" className={`pill ${picker === 'folder' ? 'on' : ''}`} onClick={() => setPicker(picker === 'folder' ? null : 'folder')} data-tip={cwd === AUTO_FOLDER ? `${tr(AUTO_HINT)} · ⌘O` : tr('Folder · ⌘O')}>
                     <I.folder />
                     <span className="pill-text">{cwd === AUTO_FOLDER ? tr('Auto folder') : cwd ? folderName(cwd) : tr('Choose folder')}</span>
@@ -611,9 +640,12 @@ export function NewSession({ onCancel, onStart, error: startError, developer = t
                     <span className="pill-text">{modelLabel}</span>
                     <span className="caret" />
                   </button>}
-                  <button type="button" className="send" disabled={(!prompt.trim() && !voice.recording) || (!privateOn && !incognito && cwd !== AUTO_FOLDER && !info?.exists)} onClick={() => submit()} data-tip={voice.recording ? tr('Start with this voice message; Taskdesk writes it down · ↵') : tr('Start · ↵')} aria-label={tr('Start##verb')}>
+                  {/* Dictation as one pill next to Start: recording (× · time · wave · ✓), then "Transcribing…". */}
+                  {voice.recording ? <VoiceBar voice={voice} /> : <DictationState box="new" />}
+                  {!privateOn && !dictation.working && <VoiceMic voice={voice} />}
+                  {!voice.recording && <button type="button" className="send" disabled={(!prompt.trim() && !dictation.working) || (!privateOn && !incognito && cwd !== AUTO_FOLDER && !info?.exists)} onClick={() => void submit()} data-tip={dictation.working ? tr('Start: the dictated text follows once it is written down · ↵') : tr('Start · ↵')} aria-label={tr('Start##verb')}>
                     <I.arrowUp />
-                  </button>
+                  </button>}
                 </span>
               </div>
               {picker === 'folder' && (

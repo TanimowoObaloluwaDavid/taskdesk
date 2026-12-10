@@ -39,6 +39,7 @@ import { agentCommandAllowed, agentTarget, openOnRaise } from "./stayput.ts";
 import { clearShown, ensureWebPush, onWebPushOpen } from "./webpush.ts";
 import { NEW_TASK_FOCUS, NewSession, newTaskId, openRepeat, type NewTask } from "./NewSession.tsx";
 import { cancelableVoice, retryableVoice, type Recording } from "./voice.ts";
+import { joinSaid, type Dictated } from "./voicetext.ts";
 import { Onboarding } from "./Onboarding.tsx";
 import { I, RowMark } from "./icons.tsx";
 import { ROW_WORD_TEXT, rowKind, rowMark, rowWord } from "./rowstatus.ts";
@@ -3116,31 +3117,36 @@ export function App() {
     },
     [task, events, flash, mutate, sendNow, decided, openReport, openGithubTask],
   );
-  // A voice message: the bubble shows at once ("Transcribing…"), the upload and the reply go in the background; the
-  // service transcribes it and the agent reads it then (server/voice.ts).
-  const replyVoice = useCallback(
-    (rec: Recording, text: string, mode: "wait" | "continue", askId?: string, full?: () => Promise<string>) => {
+  // Send while dictated text is still being written down (voicetext.ts): the message shows at once ("Transcribing…").
+  // With Taskdesk transcribing, the service gets the recording's id and waits for the text itself (leaving the task or
+  // closing the app loses nothing); with Apple Speech on this Mac the app waits for the text and sends it then.
+  const replyDictated = useCallback(
+    (take: Dictated, text: string, mode: "wait" | "continue", askId?: string, full?: () => Promise<string>) => {
       if (!task) return;
-      const p = mutate(task.id, patches.reply(mode), () =>
+      const id = task.id;
+      const p = mutate(id, patches.reply(mode), () =>
         sendNow(
-          task.id,
+          id,
           text,
           mode,
           askId,
           async () => {
-            const v = await api.voice(rec.wav);
-            return api.replyVoice(task.id, full ? await full() : text, mode, askId, v.id);
+            const typed = full ? await full() : text;
+            const rec = await take.rec;
+            if (rec) return api.replyVoice(id, typed, mode, askId, rec, true);
+            const all = joinSaid(typed, await take.text());
+            if (!all) throw new Error(tr("Nothing heard"));
+            return api.reply(id, all, mode, askId);
           },
-          { id: "local", seconds: rec.seconds, state: "pending" },
+          { id: "local", seconds: take.seconds, state: "pending", asText: true },
         ),
       );
       noteSent();
       if (mode === "continue" && task.status === "input") decided(task, tr("Sent"), false, false, true);
       void p.catch((e) => {
         if (e instanceof KeptUnsent) return;
-        if (text) keepDraft(task.id, text);
-        flash(tr("Voice message not sent: {error}", { error: (e as Error).message }));
-
+        if (text) keepDraft(id, text);
+        flash(tr("Not sent: {error}", { error: (e as Error).message }));
       });
     },
     [task, flash, mutate, sendNow, decided],
@@ -5580,7 +5586,7 @@ export function App() {
       onCloseComposer={closeComposer}
       onLetGoComposer={letGoComposer}
       onReply={reply}
-      onVoice={replyVoice}
+      onDictated={replyDictated}
       onCommand={runCommand}
       onFork={(evId) => forkTask(task, evId)}
       onCancelQueued={(evId) => void patchNow(task.id, evId, { hidden: "cancelled" }, () => api.cancelQueued(task.id, evId)).catch((e: Error) => flash(e.message))}

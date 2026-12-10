@@ -20,8 +20,11 @@ enum SpeechToText {
         return false
     }
 
-    /// The person chose this device and it can do it.
-    static var onDevice: Bool { UserDefaults.standard.string(forKey: key) == device && deviceAvailable }
+    /// This device's speech to text unless the person picked Taskdesk: the default where the phone has it (nothing to
+    /// download, nothing on the server's CPU).
+    static var onDevice: Bool { (UserDefaults.standard.string(forKey: key) ?? device) == device && deviceAvailable }
+    /// What Settings › Behavior shows while the person picked nothing.
+    static var standard: String { deviceAvailable ? device : taskdesk }
 }
 
 /// Apple's on-device speech to text for the final text of a dictation.
@@ -39,10 +42,25 @@ enum AppleSpeech {
 
     /// The language to transcribe: the live text's language when one is set; for German + English the one the live
     /// text reads like, else the phone's own language (English or German).
-    static func locale(chosen: Locale?, heard: String) -> Locale {
+    /// `languages`: the person's speech languages (Settings › Voice): one is always used; several: the one the live
+    /// text reads like (German and English by their own scores, others by Apple's language recognizer).
+    static func locale(chosen: Locale?, heard: String, languages: [String] = []) -> Locale {
         if let chosen { return chosen }
         let de = Locale(identifier: "de-DE"), en = Locale(identifier: "en-US")
         let text = heard.trimmingCharacters(in: .whitespacesAndNewlines)
+        let mine = languages.map { $0.lowercased() }
+        if mine.count == 1 { return mine[0] == "de" ? de : mine[0] == "en" ? en : Locale(identifier: mine[0]) }
+        if mine.count > 1, Set(mine) != Set(["de", "en"]) {
+            if text.split(separator: " ").count >= 2 {
+                let r = NLLanguageRecognizer()
+                r.languageConstraints = mine.map { NLLanguage(rawValue: $0) }
+                r.processString(text)
+                if let l = r.dominantLanguage?.rawValue, mine.contains(l) { return l == "de" ? de : l == "en" ? en : Locale(identifier: l) }
+            }
+            let phone = Locale.preferredLanguages.compactMap { $0.split(separator: "-").first.map { String($0).lowercased() } }
+            let first = phone.first(where: mine.contains) ?? mine[0]
+            return first == "de" ? de : first == "en" ? en : Locale(identifier: first)
+        }
         if text.split(separator: " ").count >= 2 {
             return DualLive.score(text, .english) > DualLive.score(text, .german) ? en : de
         }

@@ -149,7 +149,16 @@ test('a mark counts only for the cores it was measured with', () => {
   assert.equal(bench.tooSlow(5_000, 3), false);
 });
 
-test('first run on a CPU-only server: the CPU model is set up even with whisper.cpp there, then timed', async () => {
+test('first run downloads nothing unless an admin set TASKDESK_SPEECH_AUTO=on', async () => {
+  resetBench();
+  const got: string[] = [];
+  await speechFirstRun({ tier: async () => 'cpu', get: async (m) => void got.push(m.id), time: async () => {} });
+  assert.deepEqual(got, []);
+});
+
+test('first run on a CPU-only server: the CPU model is set up even with whisper.cpp there, then timed', async (t) => {
+  process.env.TASKDESK_SPEECH_AUTO = 'on';
+  t.after(() => delete process.env.TASKDESK_SPEECH_AUTO);
   resetBench();
   const fakeGet = async (m: (typeof SPEECH_MODELS)[number]) => {
     fs.mkdirSync(store.MODELS_DIR, { recursive: true });

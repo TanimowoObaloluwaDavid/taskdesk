@@ -129,3 +129,19 @@ test('the phone may cancel a voice message that transcribes and transcribe one a
   assert.equal(ok('GET', '/api/tasks/t1/voice-cancel'), false);
   assert.equal(ok('POST', '/api/tasks/t1/voice-cancel/x'), false);
 });
+
+test('the phone may upload a recording and wait for its text (dictation), nothing else of /api/voice', () => {
+  assert.equal(ok('POST', '/api/voice'), true);
+  assert.equal(ok('GET', '/api/voice/0f6a3c1e-1111-4222-8333-944455566677/text'), true);
+  assert.equal(ok('GET', '/api/voice'), false);
+  assert.equal(ok('POST', '/api/voice/0f6a3c1e-1111-4222-8333-944455566677/text'), false);
+  assert.equal(ok('GET', '/api/voice/0f6a3c1e-1111-4222-8333-944455566677'), false);
+});
+
+test('the phone may read its dictation status (its speech languages), and post audio and clean-ups', () => {
+  assert.equal(ok('GET', '/api/dictate'), true);
+  assert.equal(ok('POST', '/api/dictate'), true);
+  assert.equal(ok('POST', '/api/dictate/cleanup'), true);
+  assert.equal(ok('GET', '/api/dictate/cleanup'), false);
+  assert.equal(ok('DELETE', '/api/dictate'), false);
+});
