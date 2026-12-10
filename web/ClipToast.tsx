@@ -118,9 +118,11 @@ export function ClipToast({ flash }: { flash: (text: string) => void }) {
   return (
     <div className="toast clip-toast" role="status">
       {tr("Text from an agent to copy: {what}", { what: clipLine(offer) })}
+      {/* design-lint: allow the toast's own buttons (.toast-btn, the same as Toast.tsx) */}
       <button type="button" className="toast-btn go" onClick={() => void copy()} data-tip={tr("Copy to your clipboard · ⌥⇧C")}>
         {tr("Copy")} <kbd>⌥⇧C</kbd>
       </button>
+      {/* design-lint: allow the toast's own buttons (.toast-btn, the same as Toast.tsx) */}
       <button type="button" className="toast-btn" onClick={() => setOffer(null)} data-tip={tr("Not now")}>
         ×
       </button>

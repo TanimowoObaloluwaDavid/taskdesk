@@ -180,7 +180,7 @@ final class Push: NSObject, ObservableObject {
             UNNotificationCategory(identifier: "td-done", actions: [reply, remind, archive], intentIdentifiers: []),
             UNNotificationCategory(identifier: "td-task", actions: [reply, remind], intentIdentifiers: []),
             // clipboard_set (server/clipboard.ts): Copy opens the app, which puts the agent's text into the clipboard.
-            UNNotificationCategory(identifier: "td-clipboard", actions: [UNNotificationAction(identifier: Clipboard.copyAction, title: tr("Copy"), options: [.foreground], icon: UNNotificationActionIcon(systemImageName: "doc.on.doc"))], intentIdentifiers: []),
+            UNNotificationCategory(identifier: "td-clipboard", actions: [UNNotificationAction(identifier: AgentClipboard.copyAction, title: tr("Copy"), options: [.foreground], icon: UNNotificationActionIcon(systemImageName: "doc.on.doc"))], intentIdentifiers: []),
         ]
     }
 
@@ -295,7 +295,7 @@ extension Push: UNUserNotificationCenterDelegate {
             if let id = info["clip"] as? String, let pairing = Pairing.load() {
                 var api = API(pairing: pairing)
                 api.direct = true
-                await Clipboard.take(id: id, api)
+                await AgentClipboard.take(id: id, api)
             }
             return
         }

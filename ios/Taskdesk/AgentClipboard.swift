@@ -4,7 +4,7 @@ import UIKit
 /// newest clip at each list poll (Store.refresh, every few seconds); a notification's Copy (category td-clipboard, or a
 /// tap on it) opens the app on its clip. The server keeps a clip 15 minutes and only in memory; the push names its id,
 /// never its text.
-enum Clipboard {
+enum AgentClipboard {
     static let copyAction = "td.copy"
     struct Clip: Decodable { let id: String; let text: String; let note: String? }
     private struct One: Decodable { let clip: Clip? }
