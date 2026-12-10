@@ -373,12 +373,23 @@ export type Upload = { path: string; name: string; size: number };
 export type VoiceMeta = { id: string; seconds: number; state: 'pending' | 'done' | 'empty' | 'failed'; text?: string; error?: string; /** dictated text sent before it was ready: a plain message, no audio */ asText?: boolean };
 
 /** A voice message's recording: saved and transcribed by the service in the background (server/voice.ts). */
+/** The box's text for the URL, at most about 4 KB encoded per side (a request line over Node's 16 KB header limit fails;
+ *  1500 Cyrillic or CJK characters encode to about 9 KB). `end` keeps the end (the text right before the cursor). */
+export function fitQuery(text: string, keep: 'start' | 'end', max = 4000): string {
+  let t = text;
+  while (t && encodeURIComponent(t).length > max) {
+    const n = Math.floor(t.length * 0.8);
+    t = keep === 'end' ? t.slice(t.length - n) : t.slice(0, n);
+  }
+  return t;
+}
+
 async function voice(wav: Blob, draft?: { before: string; after: string }): Promise<{ id: string; seconds: number }> {
   if (viewOnly) throw new Error(VIEW_ONLY);
   // Dictation into a box: the box's text around the cursor goes along for the clean-up.
   const q = new URLSearchParams({ lang: 'auto' });
-  if (draft?.before.trim()) q.set('before', draft.before);
-  if (draft?.after.trim()) q.set('after', draft.after);
+  if (draft?.before.trim()) q.set('before', fitQuery(draft.before, 'end'));
+  if (draft?.after.trim()) q.set('after', fitQuery(draft.after, 'start'));
   const res = await fetch(`/api/voice?${q}`, { method: 'POST', headers: { 'x-taskdesk': '1', 'content-type': 'audio/wav' }, body: wav });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((data as { error?: string }).error ?? `HTTP ${res.status}`);

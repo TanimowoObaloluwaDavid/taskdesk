@@ -81,3 +81,14 @@ test('a failed transcription shows in the box until the next recording', async (
   v.clearError('t3');
   assert.equal(v.errorOf('t3'), null);
 });
+
+test("fitQuery: box text for the URL stays under 4 KB encoded, keeping the part next to the cursor", async () => {
+  const { fitQuery } = await import("./api.ts");
+  const cyr = "Привет ".repeat(250);
+  const before = fitQuery(cyr + "КОНЕЦ", "end");
+  assert.ok(encodeURIComponent(before).length <= 4000);
+  assert.ok(before.endsWith("КОНЕЦ"));
+  const after = fitQuery("НАЧАЛО" + cyr, "start");
+  assert.ok(after.startsWith("НАЧАЛО"));
+  assert.equal(fitQuery("short", "end"), "short");
+});

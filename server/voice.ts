@@ -69,7 +69,7 @@ export function saveVoice(wav: Buffer, person: string | null, lang = 'auto', dra
   const seconds = wavSeconds(wav);
   fs.writeFileSync(wavPath(id), wav, { mode: 0o600 });
   const saved: Saved = { id, seconds, person, lang: /^(auto|de|en)$/.test(lang) ? lang : 'auto', ...(draft ? { draft } : {}) };
-  fs.writeFileSync(metaPath(id), JSON.stringify(saved));
+  fs.writeFileSync(metaPath(id), JSON.stringify(saved), { mode: 0o600 });
   voiceResult(id);
   return { id, seconds };
 }
