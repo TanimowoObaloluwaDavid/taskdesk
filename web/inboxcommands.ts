@@ -37,7 +37,11 @@ export type InboxAct =
   | "splits:next"
   | "splits:prev"
   | "splits:search"
-  | "splits:edit";
+  | "splits:edit"
+  | "snippet:insert"
+  | "snippet:save"
+  | "snippet:new"
+  | "snippet:manage";
 
 /** What the Inbox has selected now: the conversation (list cursor or open thread) and what it knows of it. */
 export type InboxSel = {
@@ -114,6 +118,8 @@ export function inboxCommands(s: InboxSel | null): InboxCommand[] {
     for (const x of s.splits) out.push({ act: `split:${x.id}`, label: t("Go to the split {name}", { name: x.name }) });
     out.push({ act: "splits:edit", label: t("Edit splits: add, rename, reorder, remove") });
   }
+  // Snippets (Snippets.tsx): App runs these itself (insert and save go to the compose typed in last).
+  out.push({ act: "snippet:insert", label: t("Insert snippet"), keys: "⌘;" }, { act: "snippet:save", label: t("Save as snippet") }, { act: "snippet:new", label: t("New snippet") }, { act: "snippet:manage", label: t("Manage snippets") });
   out.push({ act: "view:inbox", label: t("Go to the Inbox") }, { act: "view:done", label: t("Go to the Archive") }, { act: "view:snoozed", label: t("Go to Later") }, { act: "view:channels", label: t("Go to Channels and style") });
   if (s.sources.length > 1) {
     out.push({ act: "source:all", label: t("Go to all channels") });
