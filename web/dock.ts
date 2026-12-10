@@ -79,6 +79,16 @@ export function replyArchiveOf(events: ChatEvent[], dock: Dock, task: { busy?: b
 /** The open card of a dock (the one `OpenCards` draws), or null. */
 export const openCardOf = (dock: Dock): AskEv | DoneEv | null => dock.asks[0] ?? dock.proposal ?? dock.done;
 
+/**
+ * A new card never takes the reply box (#1031, #1140): when a card opens that was not open before (`before` / `now`: the
+ * open card's id, `openCardOf`) and the box holds no text, the box lets go (closes, loses the focus, keys are shortcuts
+ * again). A send keeps the box open and focused like a chat app (Chat.tsx `keepComposing`, App.tsx `decided` with
+ * `keepBox`), and in the narrow layout it never closes at all, so without this the next card found the cursor in the box
+ * and the next ↵ or letter went into it. Text the person already typed keeps the box as it is. ↵ or a click opens it.
+ */
+export const letGoOfBox = (before: string | null, now: string | null, draft: string): boolean =>
+  !!now && now !== before && !draft.trim();
+
 /** The person's messages after the open card while it stays open: an Explain click, a question with Q (`wait`), a
  *  question the agent only answered on a done card. Then the open card folds to one line at the end of the chat, so the
  *  message and the agent's answer show right above it and the person sees at once that it went out (docs/cards.md

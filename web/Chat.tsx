@@ -39,7 +39,7 @@ import { Md, ago, duration, kTok, tildify } from "./md.tsx";
 import { MacCmd, NotRun, SiteLoginRequests } from "./Mac.tsx";
 import { answeredBy, authorOf, canDo, isMine, isMultiplayer, myId, nameOrYou, onlyText, personName, type OwnerAction } from "./team.ts";
 import { Avatar } from "./Team.tsx";
-import { askIsOpen, cardAnswers, cardFolded, foldLineText, NO_FOLD, openCardOf, sentAfterCard, type CardFold, dockOf, doneAnswers, replyArchiveOf, answeredBelow, wantsText, type CardAnswer, type DoneAnswer } from "./dock.ts";
+import { askIsOpen, letGoOfBox, cardAnswers, cardFolded, foldLineText, NO_FOLD, openCardOf, sentAfterCard, type CardFold, dockOf, doneAnswers, replyArchiveOf, answeredBelow, wantsText, type CardAnswer, type DoneAnswer } from "./dock.ts";
 import { archiveKey } from "./view.ts";
 import { DOCK_KEY, FoldedOpenCard, OpenCards } from "./Dock.tsx";
 import { closeAnswered } from "./approval.ts";
@@ -1522,6 +1522,8 @@ export function Chat(props: {
   composing: boolean;
   onOpenComposer: () => void;
   onCloseComposer: () => void;
+  /** A new card opened while the reply box was empty: close it and give the keys back to the shortcuts (#1140). */
+  onLetGoComposer?: () => void;
   /** `full`: the text with its files, once their uploads end (the message shows `text` at once). */
   onReply: (
     text: string,
@@ -2015,15 +2017,17 @@ export function Chat(props: {
   // the box again if something closed it. Stops at once when the person put the cursor somewhere else on purpose.
   const composingNow = useRef(composing);
   composingNow.current = composing;
+  const keepTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const keepComposing = () => {
     const want = (el: Element | null) => !el || el === document.body || el === composerRef.current || !!el.closest(".composer");
-    for (const ms of [0, 50, 150, 400]) {
+    keepTimers.current.forEach(clearTimeout);
+    keepTimers.current = [0, 50, 150, 400].map((ms) =>
       setTimeout(() => {
         if (!want(document.activeElement)) return;
         if (!composingNow.current) onOpenComposer();
         else composerRef.current?.focus();
-      }, ms);
-    }
+      }, ms),
+    );
   };
 
   // A voice message: the mic (or ⌃⌥R) records, Send (↵ or ⌃⌥R) sends it at once with the typed text and files.
@@ -2225,6 +2229,22 @@ export function Chat(props: {
     },
     [props.onExplain],
   );
+  // A new card never takes the reply box (#1031, #1140, dock.ts letGoOfBox): a send keeps the box open and focused, and in
+  // the narrow layout it never closes, so the next card found the cursor in it and the next ↵ or letter went there. When a
+  // card opens and the box is empty, it lets go: the pending refocus after the send stops, the box loses the focus and
+  // closes (App's onLetGoComposer). ↵ or a click opens it again.
+  const openCardId = openCard?.id ?? null;
+  const cardBefore = useRef(openCardId);
+  useEffect(() => {
+    const before = cardBefore.current;
+    cardBefore.current = openCardId;
+    if (!letGoOfBox(before, openCardId, draft)) return;
+    keepTimers.current.forEach(clearTimeout);
+    keepTimers.current = [];
+    if (document.activeElement === composerRef.current) composerRef.current?.blur();
+    props.onLetGoComposer?.();
+    // Only on a card change: typing into the box must not close it.
+  }, [openCardId]);
   const writeOpen = useRef<string | null>(null);
   const onWrite = useCallback(() => {
     // Once per card (it opens the reply box when it shows), and again on a click.

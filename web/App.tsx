@@ -952,6 +952,11 @@ export function App() {
     setTimeout(() => composerRef.current?.focus(), 0);
   }, []);
   const closeComposer = useCallback(() => setComposing(false), []);
+  // A new card opened while the box was empty (#1140): the box lets go like after a decision, so ↵ opens it and 1–9 pick.
+  const letGoComposer = useCallback(() => {
+    leftComposer.current = true;
+    setComposing(false);
+  }, []);
   // ⌘⇧M / ⌘⇧E while the reply box is folded: open it, then its model picker (ModelPicker.tsx handles them once open).
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -5497,6 +5502,7 @@ export function App() {
       composing={composing || phone}
       onOpenComposer={openComposer}
       onCloseComposer={closeComposer}
+      onLetGoComposer={letGoComposer}
       onReply={reply}
       onVoice={replyVoice}
       onCommand={runCommand}
