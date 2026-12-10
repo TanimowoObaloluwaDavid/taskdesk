@@ -74,6 +74,7 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_TASK = "taskId"
         const val EXTRA_OPEN = "open"
         const val EXTRA_GRANT = "grant"
+        const val EXTRA_CLIP = "clip"
     }
 
     private val store: Store by viewModels()
@@ -601,6 +602,8 @@ class MainActivity : ComponentActivity() {
             }
             // A to-do reminder (push.ts `notifyTodo`, `open: todos`): the to-do list (Issues on a server that has them).
             "todos" -> store.openTodos()
+            // An agent's text for the clipboard (push.ts `notifyClipboard`): Copy, or a tap on the notification.
+            "clipboard" -> intent.getStringExtra(EXTRA_CLIP)?.let { store.copyClip(it) }
         }
     }
 

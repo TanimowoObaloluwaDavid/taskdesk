@@ -74,6 +74,8 @@ function save() {
 /** The codes of approved requests: memory only, gone after the fill or CODE_MS. */
 const codes = new Map<string, string>();
 const waiters = new Map<string, Set<() => void>>();
+/** The SMS codes held right now (clipboard.ts never copies one). */
+export const heldCodes = (): string[] => [...codes.values()];
 type Listener = (r: SmsRequest, change: 'requested' | 'decided' | 'used') => void;
 const listeners = new Set<Listener>();
 export const onSmsChange = (fn: Listener) => void listeners.add(fn);

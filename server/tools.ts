@@ -139,6 +139,7 @@ async function api(): Promise<Router> {
     import('./routes/media.ts'),
     import('./routes/accounts.ts'),
     import('./routes/places.ts'),
+    import('./routes/clipboard.ts'),
     import('./routes/settings.ts'),
     import('./routes/mac.ts'),
     import('./routes/connectors.ts'),
@@ -435,6 +436,7 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
     ),
     closeQuestionTool(taskId, n, outcome),
     reactTool(taskId, n),
+    clipboardTool(taskId, n),
     ...(computer ? [runOnMacTool(taskId, n, outcome, computer)] : []),
     def(
       'report_done',
@@ -1111,6 +1113,32 @@ export function reactTool(taskId: string, n: string): ToolDef {
       if (!target) return text(args.message ? `No message of ${n} contains "${args.message}".` : `${n} has written no message yet.`, true);
       patchEvent(taskId, target.id, { reactions: toggleReaction(target.reactions, { emoji: args.emoji, by: 'agent' }, !args.remove, Date.now()) });
       return text(`${args.remove ? 'Took back' : 'Reacted with'} ${args.emoji} on "${('text' in target ? target.text : '').slice(0, 60)}".`);
+    },
+  );
+}
+
+/** `clipboard_set` (clipboard.ts, TAS-225): text into the person's clipboard on the device they use right now. */
+export function clipboardTool(taskId: string, n: string): ToolDef {
+  return def(
+    'clipboard_set',
+    `Put text into ${n}'s clipboard, on the device ${n} uses right now (the desktop app copies at once, a browser shows a one-tap Copy, the phone app copies while open, else a notification with Copy), without computer use. For text ${n} pastes somewhere else: a command, a message draft, an address, an ID. Text only, at most 32 KB. Never a password, key, code or card: those fill pages with login_fill and card_fill. The chat shows a masked row, so still say in your answer what you copied. Off when ${n} turned "Agents may use the clipboard" off in Settings › Behavior.`,
+    {
+      text: z.string().describe('The exact text to copy.'),
+      note: z.string().max(200).optional().describe(`A few words on what it is, shown to ${n} with the Copy button and in the chat (e.g. "Reply to Anna").`),
+    },
+    async (args) => {
+      const task = getTask(taskId);
+      const person = task?.owner ?? null;
+      if (!getSettings(person).clipboard) return text(`${n} turned the clipboard off for agents (Settings › Behavior › Agents may use the clipboard). Put the text into your answer as a copy line instead.`, true);
+      const { clipProblem, targetWords } = await import('./clipboard.ts');
+      const { heldSecrets } = await import('./sitelogins.ts');
+      const { heldCodes } = await import('./smscode.ts');
+      const { secretIn } = await import('../kit/lib/memstore.mjs');
+      const problem = clipProblem(args.text, [...heldSecrets(), ...heldCodes()], (t) => secretIn(t));
+      if (problem) return text(problem, true);
+      const { deliverClip } = await import('./clipsend.ts');
+      const clip = deliverClip({ person, taskId, text: args.text, ...(args.note?.trim() ? { note: args.note.trim() } : {}) });
+      return text(targetWords(clip.target, n));
     },
   );
 }

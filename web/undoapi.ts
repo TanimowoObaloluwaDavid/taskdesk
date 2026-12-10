@@ -229,7 +229,7 @@ export const UNDO_TABLE: Record<string, Entry> = {
 /** Change calls whose place of the click records the step itself (with a real inverse where there is one): the
  *  table must not record them a second time. */
 export const AT_CLICK = [
-  "setModel", "use", "switchAccount", "defaultPlace", "openSideChat", "setSeen", "create", "todoTask", "reply", "setBugOffers",
+  "setModel", "use", "switchAccount", "defaultPlace", "openSideChat", "setSeen", "create", "todoTask", "reply", "setBugOffers", "setClipboard",
   "remind", "fork", "setBot", "nameJob", "cronJob", "setWork", "rename", "saveSettings", "accountOrder",
   "addTodo", "editTodo", "deleteTodo", "addTodoGroup", "editTodoGroup", "deleteTodoGroup",
   "addIssue", "editIssue", "deleteIssue", "restoreIssue", "addIssueGroup", "editIssueGroup", "deleteIssueGroup",
@@ -245,6 +245,8 @@ export const NO_STEP = [
   "onboardingStep",
   // The desktop app reports its own version (Settings › General › Versions); nothing the person changed.
   "deviceSeen",
+  // clipboard_set (server/clipboard.ts): a window says it is in use, a device reports a copy; nothing to take back.
+  "clipboardHere", "clipboardCopied",
   // The app reports the person's time zone on start (App.tsx): no click of the person's.
   "setTimeZone",
 ];

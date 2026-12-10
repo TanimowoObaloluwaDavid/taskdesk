@@ -282,6 +282,18 @@ class Store(app: Application) : AndroidViewModel(app) {
 
     fun refresh() { viewModelScope.launch { refreshNow() } }
 
+    /** A notification's Copy (TaskdeskMessaging, `open: clipboard`): that clip into the clipboard. */
+    fun copyClip(id: String) {
+        val p = pairing.value ?: return
+        viewModelScope.launch { runCatching { val api = Api(p); api.clipboard(id)?.let { putClip(api, it, again = true) } } }
+    }
+
+    private suspend fun putClip(api: Api, c: dev.taskdesk.mobile.api.Clip, again: Boolean) {
+        if (!ClipboardCopy.put(getApplication(), c.id, c.text, again)) return
+        runCatching { api.clipboardCopied(c.id) }
+        toast.value = Toast(tr("Copied to your clipboard"))
+    }
+
     private suspend fun refreshNow() {
         val p = pairing.value ?: return
         val api = Api(p)
@@ -313,6 +325,9 @@ class Store(app: Application) : AndroidViewModel(app) {
             if (!browserChecked) runCatching { hasBrowser.value = api.hasBrowser() || me.value?.multiplayer == true; browserChecked = true }
             // The Issues tab: checked once, then read with every poll while it is open.
             if (!issuesChecked || tab.value == Tab.ISSUES) readIssues(api)
+            // clipboard_set (server/clipboard.ts): the poll runs only while the app is in front, so an agent's text for the
+            // phone lands in its clipboard right away.
+            runCatching { api.clipboardPending()?.let { putClip(api, it, again = false) } }
             // The Bots section: read every 20 s while the task list is in front.
             val now = System.currentTimeMillis()
             if (tab.value == Tab.TASKS && openTask.value == null && now - botsAt > 20_000) {

@@ -118,6 +118,7 @@ export function Help({ onClose, server = false, caps: given, whatsapp = false }:
     ['⌃⌥R', 'Voice message: ↵ sends, esc deletes'],
     ['⌃⌥T', 'Transcribe a failed voice message again'],
     ['⌃⌥X', 'Cancel the transcription of a voice message'],
+    ['⌥⇧C', 'Copy the text an agent sent to your clipboard (the Copy offer at the top)'],
     ['#Cards', ''],
     ['1 – 9', 'Pick an option, next step or command'],
     ['⇧1 – ⇧9, then ⇧↵', 'Tick several, then send them'],

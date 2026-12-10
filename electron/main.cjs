@@ -267,6 +267,16 @@ ipcMain.handle('window:capture', async (e) => {
   }
 });
 
+// clipboard_set (server/clipboard.ts, preload.cjs clipboardWrite): only the app's own top window writes, plain text up
+// to 32 KB (the server's limit); never reads the clipboard.
+ipcMain.handle('clipboard:write', (e, text) => {
+  const w = BrowserWindow.fromWebContents(e.sender);
+  if (!w || w.isDestroyed() || (w !== win && w !== privateWin) || !e.senderFrame || e.senderFrame.parent) return false;
+  if (typeof text !== 'string' || !text || Buffer.byteLength(text) > 32 * 1024) return false;
+  clipboard.writeText(text);
+  return true;
+});
+
 ipcMain.handle('window:front', (e) => {
   const w = BrowserWindow.fromWebContents(e.sender);
   if (!w || w.isDestroyed() || (w !== win && w !== privateWin) || !e.senderFrame || e.senderFrame.parent) return false;

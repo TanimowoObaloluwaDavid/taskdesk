@@ -1577,6 +1577,7 @@ struct ActivityRow: View {
         case "resume": return "play"
         case "rename": return "pencil"
         case "access": return "lock"
+        case "clipboard": return "doc.on.clipboard"
         default: return "clock"
         }
     }

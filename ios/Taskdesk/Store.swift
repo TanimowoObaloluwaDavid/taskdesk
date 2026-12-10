@@ -345,6 +345,7 @@ final class Store: ObservableObject {
             }
             if let page = try? await api.todos(), page.todos != ownTodos || page.groups != todoGroups { ownTodos = page.todos; todoGroups = page.groups }
             await loadIssues()
+            await Clipboard.takePending(api)
             if me?.caps?.bots == true, let b = try? await api.bots(), b != bots { withAnimation(.snappy) { bots = b } }
             error = nil
             if offline { offline = false }

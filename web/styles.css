@@ -1664,6 +1664,8 @@ body.has-netbar .app { height: calc(100% - var(--netbar-h)); }
 .todo-group-row input { flex: 1; font: inherit; padding: 6px 10px; border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
 .todo-color { width: 18px; height: 18px; border-radius: 50%; border: 0; cursor: pointer; flex: none; }
 .toast-key { font-size: var(--fs-sm); opacity: 0.7; }
+/* clipboard_set's Copy offer (ClipToast.tsx): below the main toast, so both can show. */
+.toast.clip-toast { top: calc(env(safe-area-inset-top) + 40px); }
 
 /* Archive: the last row of the done card. */
 .dock-archive-row { flex: none; display: flex; align-items: center; gap: 10px; padding: 10px 16px 12px; border-top: 1px solid var(--line); }
