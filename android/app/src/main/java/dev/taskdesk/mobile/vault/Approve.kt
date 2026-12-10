@@ -51,9 +51,14 @@ object Approve {
             val t = try {
                 OAuth.token(p, mapOf("grant_type" to "refresh_token", "refresh_token" to refresh, "scope" to scope))
             } catch (e: Exception) {
-                // Writing may fall back to the sign-in's scopes (a provider that cannot narrow); reading never does.
-                if (p.id == "microsoft" || !write) throw e
-                OAuth.token(p, mapOf("grant_type" to "refresh_token", "refresh_token" to refresh))
+                // Writing may fall back to the sign-in's scopes (a provider that cannot narrow); reading only to the
+                // older read list (an account signed in before Apps Script was added), never to the sign-in's scopes.
+                val older = if (write) null else OAuth.olderReadScopes(p.id)
+                if (older != null) OAuth.token(p, mapOf("grant_type" to "refresh_token", "refresh_token" to refresh, "scope" to older.joinToString(" ")))
+                else {
+                    if (p.id == "microsoft" || !write) throw e
+                    OAuth.token(p, mapOf("grant_type" to "refresh_token", "refresh_token" to refresh))
+                }
             }
             if (!write && !OAuth.onlyReads(p.id, t.scope)) throw IllegalStateException(OAuth.moreThanRead(p))
             // A provider that rotates the refresh token: keep the new one (still inside the approval's few seconds).

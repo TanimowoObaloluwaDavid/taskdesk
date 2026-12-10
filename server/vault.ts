@@ -37,6 +37,9 @@ export const SCOPES: Record<ProviderId, Record<Mode, string[]>> = {
       'https://www.googleapis.com/auth/presentations.readonly',
       'https://www.googleapis.com/auth/contacts.readonly',
       'https://www.googleapis.com/auth/tasks.readonly',
+      // Apps Script (workspace-mcp's script tools). The phone apps keep the same read list (VaultOAuth.READ, OAuth.READ).
+      'https://www.googleapis.com/auth/script.projects.readonly',
+      'https://www.googleapis.com/auth/script.deployments.readonly',
     ],
     write: [
       'https://www.googleapis.com/auth/gmail.modify',
@@ -49,6 +52,8 @@ export const SCOPES: Record<ProviderId, Record<Mode, string[]>> = {
       'https://www.googleapis.com/auth/presentations',
       'https://www.googleapis.com/auth/contacts',
       'https://www.googleapis.com/auth/tasks',
+      'https://www.googleapis.com/auth/script.projects',
+      'https://www.googleapis.com/auth/script.deployments',
     ],
   },
   microsoft: {

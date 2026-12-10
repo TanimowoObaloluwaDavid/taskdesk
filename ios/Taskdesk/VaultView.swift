@@ -406,6 +406,12 @@ enum VaultOAuth {
     /// What a read approval may hold: the app's own read scopes (server/vault.ts SCOPES.read), plus the sign-in's
     /// identity scopes in the provider's answer.
     private static let READ: [String: [String]] = [
+        "google": (BASE_READ["google"] ?? []) + ["script.projects", "script.deployments"].map { "https://www.googleapis.com/auth/\($0).readonly" },
+        "microsoft": BASE_READ["microsoft"] ?? [],
+    ]
+    /// The read scopes before Apps Script: an account signed in before then holds only these, and Google refuses a
+    /// refresh that asks for a scope the sign-in never got, so its read approvals fall back to them.
+    private static let BASE_READ: [String: [String]] = [
         "google": ["gmail", "drive", "calendar", "documents", "spreadsheets", "presentations", "contacts", "tasks"].map { "https://www.googleapis.com/auth/\($0).readonly" },
         "microsoft": ["Mail.Read", "Files.Read", "Calendars.Read", "Contacts.Read", "Tasks.Read", "Notes.Read", "User.Read"].map { "https://graph.microsoft.com/\($0)" },
     ]
@@ -413,6 +419,11 @@ enum VaultOAuth {
     static func readScopes(_ id: String) throws -> [String] {
         guard let r = READ[id] else { throw APIError.http(0, tr("Unknown provider {id}.", ["id": id])) }
         return r
+    }
+    /// The read scopes of an account signed in before the newest ones were added (nil when there is nothing older).
+    static func olderReadScopes(_ id: String) -> [String]? {
+        guard let base = BASE_READ[id], base != READ[id] else { return nil }
+        return base
     }
     private static func norm(_ s: String) -> String {
         let l = s.lowercased()

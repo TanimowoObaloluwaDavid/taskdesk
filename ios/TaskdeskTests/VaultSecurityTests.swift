@@ -15,6 +15,19 @@ final class VaultSecurityTests: XCTestCase {
         XCTAssertTrue(VaultOAuth.onlyReads("microsoft", "https://graph.microsoft.com/Files.Read"))
         XCTAssertFalse(VaultOAuth.onlyReads("microsoft", "Mail.Read Mail.Send"))
         XCTAssertFalse(VaultOAuth.onlyReads("other", "openid"))
+        // Apps Script: reading is a read scope, writing is not.
+        XCTAssertTrue(VaultOAuth.onlyReads("google", "https://www.googleapis.com/auth/script.projects.readonly openid"))
+        XCTAssertFalse(VaultOAuth.onlyReads("google", "https://www.googleapis.com/auth/script.projects"))
+    }
+
+    /// Apps Script is in the read list; an account signed in before it falls back to the older list.
+    func testAppsScriptAndOlderAccounts() throws {
+        let read = try VaultOAuth.readScopes("google")
+        XCTAssertTrue(read.contains("https://www.googleapis.com/auth/script.projects.readonly"))
+        let older = try XCTUnwrap(VaultOAuth.olderReadScopes("google"))
+        XCTAssertFalse(older.contains("https://www.googleapis.com/auth/script.projects.readonly"))
+        XCTAssertTrue(Set(older).isSubset(of: Set(read)))
+        XCTAssertNil(VaultOAuth.olderReadScopes("microsoft"))
     }
 
     /// The read scopes and endpoints are the app's own, whatever the server's provider entry says.

@@ -82,12 +82,20 @@ object OAuth {
     private fun endpoints(p: VaultProvider) = ENDPOINTS[p.id] ?: throw IllegalStateException(tr("Unknown provider {id}.", "id" to p.id))
 
     /** What a read approval may hold (server/vault.ts SCOPES.read, plus the sign-in's identity scopes). */
-    private val READ = mapOf(
+    /** The read scopes before Apps Script: an account signed in before then holds only these, and Google refuses a
+     *  refresh that asks for a scope the sign-in never got, so its read approvals fall back to them. */
+    private val BASE_READ = mapOf(
         "google" to listOf("gmail", "drive", "calendar", "documents", "spreadsheets", "presentations", "contacts", "tasks").map { "https://www.googleapis.com/auth/$it.readonly" },
         "microsoft" to listOf("Mail.Read", "Files.Read", "Calendars.Read", "Contacts.Read", "Tasks.Read", "Notes.Read", "User.Read").map { "https://graph.microsoft.com/$it" },
     )
+    private val READ = mapOf(
+        "google" to BASE_READ.getValue("google") + listOf("script.projects", "script.deployments").map { "https://www.googleapis.com/auth/$it.readonly" },
+        "microsoft" to BASE_READ.getValue("microsoft"),
+    )
     private val IDENTITY = setOf("openid", "email", "profile", "offline_access", "https://www.googleapis.com/auth/userinfo.email", "https://www.googleapis.com/auth/userinfo.profile")
     fun readScopes(id: String): List<String> = READ[id] ?: throw IllegalStateException(tr("Unknown provider {id}.", "id" to id))
+    /** The read scopes of an account signed in before the newest ones were added (null when there is nothing older). */
+    fun olderReadScopes(id: String): List<String>? = BASE_READ[id]?.takeIf { it != READ[id] }
     private fun norm(s: String) = s.lowercase().removePrefix("https://graph.microsoft.com/")
     /** The token's scopes (the provider's answer) are all read scopes; an answer without scopes counts as more. */
     fun onlyReads(id: String, granted: String?): Boolean {

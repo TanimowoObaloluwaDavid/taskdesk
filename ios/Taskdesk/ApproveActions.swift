@@ -25,9 +25,14 @@ enum ApproveActions {
             do {
                 t = try await VaultOAuth.token(p, ["grant_type": "refresh_token", "refresh_token": refresh, "scope": scope])
             } catch {
-                // Writing may fall back to the sign-in's scopes (a provider that cannot narrow); reading never does.
-                if p.id == "microsoft" || !write { throw error }
-                t = try await VaultOAuth.token(p, ["grant_type": "refresh_token", "refresh_token": refresh])
+                // Writing may fall back to the sign-in's scopes (a provider that cannot narrow); reading only to the
+                // older read list (an account signed in before Apps Script was added), never to the sign-in's scopes.
+                if !write, let older = VaultOAuth.olderReadScopes(p.id) {
+                    t = try await VaultOAuth.token(p, ["grant_type": "refresh_token", "refresh_token": refresh, "scope": older.joined(separator: " ")])
+                } else {
+                    if p.id == "microsoft" || !write { throw error }
+                    t = try await VaultOAuth.token(p, ["grant_type": "refresh_token", "refresh_token": refresh])
+                }
             }
             if !write && !VaultOAuth.onlyReads(p.id, t.scope) { throw APIError.http(0, VaultOAuth.moreThanRead(p)) }
             if let rotated = t.refresh_token, rotated != refresh { try? VaultKeychain.save(rotated, for: acc) }
