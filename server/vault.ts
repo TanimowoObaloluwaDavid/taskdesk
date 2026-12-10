@@ -37,9 +37,9 @@ export const SCOPES: Record<ProviderId, Record<Mode, string[]>> = {
       'https://www.googleapis.com/auth/presentations.readonly',
       'https://www.googleapis.com/auth/contacts.readonly',
       'https://www.googleapis.com/auth/tasks.readonly',
-      // Apps Script (workspace-mcp's script tools). The phone apps keep the same read list (VaultOAuth.READ, OAuth.READ).
-      'https://www.googleapis.com/auth/script.projects.readonly',
-      'https://www.googleapis.com/auth/script.deployments.readonly',
+      // Not here: Apps Script's read scopes (script.projects.readonly, script.deployments.readonly). The phone apps add
+      // them to a sign-in themselves (VaultOAuth.READ, OAuth.READ): a phone app from before them refuses a read-only
+      // token that holds a scope it does not know, so a new read scope goes into the phones first, never only here.
     ],
     write: [
       'https://www.googleapis.com/auth/gmail.modify',
@@ -52,6 +52,7 @@ export const SCOPES: Record<ProviderId, Record<Mode, string[]>> = {
       'https://www.googleapis.com/auth/presentations',
       'https://www.googleapis.com/auth/contacts',
       'https://www.googleapis.com/auth/tasks',
+      // Apps Script (workspace-mcp's script tools). Writing has no read-only check on the phone, so older apps take it.
       'https://www.googleapis.com/auth/script.projects',
       'https://www.googleapis.com/auth/script.deployments',
     ],

@@ -236,7 +236,7 @@ struct VaultView: View {
             let verifier = VaultOAuth.verifier()
             let state = VaultOAuth.verifier()
             var c = URLComponents(string: try VaultOAuth.endpoints(p.id).authorize)!
-            let scope = p.signIn?[write ? "write" : "read"] ?? p.signInScope
+            let scope = VaultOAuth.signInScope(p, write: write)
             c.queryItems = [
                 .init(name: "client_id", value: p.clientId),
                 .init(name: "response_type", value: "code"),
@@ -419,6 +419,13 @@ enum VaultOAuth {
     static func readScopes(_ id: String) throws -> [String] {
         guard let r = READ[id] else { throw APIError.http(0, tr("Unknown provider {id}.", ["id": id])) }
         return r
+    }
+    /// A sign-in's scopes: the server's for the mode, plus this app's own read scopes it lacks (a read scope this app
+    /// knows reaches the sign-in also from a server that does not list it yet; server/vault.ts SCOPES).
+    static func signInScope(_ p: VaultProvider, write: Bool) -> String {
+        var parts = (p.signIn?[write ? "write" : "read"] ?? p.signInScope).split(separator: " ").map(String.init)
+        for s in READ[p.id] ?? [] where !parts.contains(s) { parts.append(s) }
+        return parts.joined(separator: " ")
     }
     /// The read scopes of an account signed in before the newest ones were added (nil when there is nothing older).
     static func olderReadScopes(_ id: String) -> [String]? {

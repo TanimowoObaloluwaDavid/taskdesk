@@ -225,7 +225,7 @@ class VaultModel(private val app: Application, private val scope: CoroutineScope
         scope.launch {
             try {
                 val verifier = OAuth.verifier()
-                val scope = p.signIn?.get(if (write) "write" else "read") ?: p.signInScope
+                val scope = OAuth.signInScope(p, write)
                 val code = OAuth.authorize(app, p, scope, verifier)
                 val t = OAuth.token(p, mapOf("grant_type" to "authorization_code", "code" to code, "redirect_uri" to p.redirectUri, "code_verifier" to verifier, "scope" to scope))
                 // A read-only account must stay read-only: the provider may hand out what the account granted before.

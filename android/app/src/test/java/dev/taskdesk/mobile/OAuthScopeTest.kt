@@ -1,6 +1,7 @@
 package dev.taskdesk.mobile
 
 import dev.taskdesk.mobile.vault.OAuth
+import dev.taskdesk.mobile.vault.VaultProvider
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -32,5 +33,15 @@ class OAuthScopeTest {
         assertFalse(older.contains("https://www.googleapis.com/auth/script.projects.readonly"))
         assertTrue(read.containsAll(older))
         assertTrue(OAuth.olderReadScopes("microsoft") == null)
+    }
+
+    /** A sign-in asks for the server's scopes plus this app's read scopes it lacks, once each. */
+    @Test
+    fun signInAddsOwnReadScopes() {
+        val p = VaultProvider("google", "Google", "x", "a", "t", "r", signIn = mapOf("read" to "openid email https://www.googleapis.com/auth/gmail.readonly", "write" to "openid email https://www.googleapis.com/auth/gmail.modify"))
+        val read = OAuth.signInScope(p, false).split(' ')
+        assertTrue(read.containsAll(listOf("openid", "email", "https://www.googleapis.com/auth/script.projects.readonly")))
+        assertTrue(read.count { it == "https://www.googleapis.com/auth/gmail.readonly" } == 1)
+        assertTrue(OAuth.signInScope(p, true).split(' ').contains("https://www.googleapis.com/auth/gmail.modify"))
     }
 }

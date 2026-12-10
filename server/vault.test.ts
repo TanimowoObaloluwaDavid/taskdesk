@@ -106,10 +106,10 @@ test('providers: sign-in scopes per mode, personal Microsoft accounts on the con
   assert.ok(ms.signIn.write.includes('Mail.Send'));
   assert.equal(g.redirectUri, 'com.googleusercontent.apps.123-abc:/oauthredirect');
   assert.ok(g.access.read.includes('drive.readonly') && !g.access.read.includes('auth/drive '));
-  // Apps Script (workspace-mcp's script tools): read only when reading, the full scopes with writing.
-  assert.ok(g.signIn.read.includes('auth/script.projects.readonly') && g.access.read.includes('auth/script.projects.readonly'));
-  assert.ok(!g.access.read.split(' ').includes('https://www.googleapis.com/auth/script.projects'));
+  // Apps Script: the full scopes with writing. Its read scopes come from the phone apps, never from here: an older
+  // phone app refuses a read-only sign-in whose token holds a scope it does not know.
   assert.ok(g.signIn.write.split(' ').includes('https://www.googleapis.com/auth/script.projects'));
+  assert.ok(!g.signIn.read.includes('script.') && !g.access.read.includes('script.'));
   assert.ok(v.SCOPES.google.read.every((s) => s.endsWith('.readonly')));
   assert.deepEqual(v.providers({ TASKDESK_CLOUD_CLIENTS: 'off' }), []);
 });

@@ -94,6 +94,12 @@ object OAuth {
     )
     private val IDENTITY = setOf("openid", "email", "profile", "offline_access", "https://www.googleapis.com/auth/userinfo.email", "https://www.googleapis.com/auth/userinfo.profile")
     fun readScopes(id: String): List<String> = READ[id] ?: throw IllegalStateException(tr("Unknown provider {id}.", "id" to id))
+    /** A sign-in's scopes: the server's for the mode, plus this app's own read scopes it lacks (a read scope this app
+     *  knows reaches the sign-in also from a server that does not list it yet; server/vault.ts SCOPES). */
+    fun signInScope(p: VaultProvider, write: Boolean): String {
+        val parts = (p.signIn?.get(if (write) "write" else "read") ?: p.signInScope).split(' ').filter { it.isNotBlank() }
+        return (parts + (READ[p.id] ?: emptyList()).filter { it !in parts }).joinToString(" ")
+    }
     /** The read scopes of an account signed in before the newest ones were added (null when there is nothing older). */
     fun olderReadScopes(id: String): List<String>? = BASE_READ[id]?.takeIf { it != READ[id] }
     private fun norm(s: String) = s.lowercase().removePrefix("https://graph.microsoft.com/")

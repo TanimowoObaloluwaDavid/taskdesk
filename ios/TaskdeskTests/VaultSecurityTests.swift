@@ -30,6 +30,15 @@ final class VaultSecurityTests: XCTestCase {
         XCTAssertNil(VaultOAuth.olderReadScopes("microsoft"))
     }
 
+    /// A sign-in asks for the server's scopes plus this app's read scopes it lacks, once each.
+    func testSignInAddsOwnReadScopes() throws {
+        let p = VaultProvider(id: "google", name: "Google", clientId: "x", authorizeUrl: nil, tokenUrl: nil, redirectUri: "r", signInScope: "openid", accessScope: [:], signIn: ["read": "openid email https://www.googleapis.com/auth/gmail.readonly", "write": "openid email https://www.googleapis.com/auth/gmail.modify"], access: nil, authorizeExtra: [:])
+        let read = VaultOAuth.signInScope(p, write: false).split(separator: " ").map(String.init)
+        XCTAssertTrue(read.contains("https://www.googleapis.com/auth/script.projects.readonly"))
+        XCTAssertEqual(read.filter { $0 == "https://www.googleapis.com/auth/gmail.readonly" }.count, 1)
+        XCTAssertTrue(VaultOAuth.signInScope(p, write: true).contains("https://www.googleapis.com/auth/gmail.modify"))
+    }
+
     /// The read scopes and endpoints are the app's own, whatever the server's provider entry says.
     func testFixedEndpointsAndScopes() throws {
         XCTAssertEqual(try VaultOAuth.endpoints("google").token, "https://oauth2.googleapis.com/token")
