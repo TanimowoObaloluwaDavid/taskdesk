@@ -128,3 +128,15 @@ test('autocomplete: short forms complete, unclear input lists every reading', ()
   assert.deepEqual(labels('dec 24'), ['Dec 24']);
   assert.deepEqual(labels('banana'), []);
 });
+
+test('every suggestion label names the time it sets', () => {
+  // "this week" listed "This weekend" twice: the fuzzy row on Saturday, then the exact reading on Monday, whose label
+  // was borrowed from the phrase "This weekend" although that phrase means another day.
+  const rows = suggestWhen('this week', NOW);
+  assert.deepEqual(rows.map((s) => s.label), ['This weekend', 'This week']);
+  assert.deepEqual(rows.map((s) => s.at), [d(2026, 11, 21), d(2026, 11, 23)]);
+  // A label that parseWhen cannot read back as the same time is a label that lies about the row.
+  for (const q of ['this week', 'this we', 'next week', 'tomorrow', 'tom eve', 'fri 3', 'dec 24', '2', 'tonight', 'next fr', 'in 2 hours', '3pm']) {
+    for (const s of suggestWhen(q, NOW)) assert.equal(parseWhen(s.label, NOW), s.at, `${q} → ${s.label}`);
+  }
+});

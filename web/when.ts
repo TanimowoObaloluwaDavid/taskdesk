@@ -285,10 +285,12 @@ function matches(words: string[], phrase: string) {
   return words.length <= ps.length && words.every((w, i) => ps[i].startsWith(w));
 }
 
-/** A readable name for an exact reading: the phrase it completes, else the text with a capital. */
-function labelFor(s: string, _at: number, now: Date) {
+/** A readable name for an exact reading: the phrase it completes when that phrase means the same time, else the text with a capital. */
+function labelFor(s: string, at: number, now: Date) {
   const words = s.split(' ');
-  const full = vocabulary(now).find((v) => v.toLowerCase() === s || (matches(words, v) && v.split(' ').length === words.length));
+  const full = vocabulary(now).find(
+    (v) => v.toLowerCase() === s || (matches(words, v) && v.split(' ').length === words.length && parseWhen(v.toLowerCase(), now.getTime()) === at),
+  );
   return full ?? cap(s.replace(/(\d) ?(am|pm)\b/g, (_, d, ap) => `${d} ${ap.toUpperCase()}`));
 }
 
