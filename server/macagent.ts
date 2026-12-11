@@ -574,8 +574,8 @@ function run(bin: string, args: string[], cwd: string, timeoutMs: number, starte
     const p = spawn(bin, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     let out = '';
     const add = (d: Buffer) => {
-      out = (out + d.toString()).slice(-OUTPUT_MAX * 2);
-      extra.onOutput?.(mask(out.slice(-LIVE_TAIL)));
+      out = mask(out + d.toString()).slice(-OUTPUT_MAX * 2);
+      extra.onOutput?.(out.slice(-LIVE_TAIL));
     };
     p.stdout.on('data', add);
     p.stderr.on('data', add);

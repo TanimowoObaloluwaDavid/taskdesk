@@ -2,16 +2,21 @@
 // A sudo password for one command a card runs on the person's computer (server/macagent.ts on a Mac,
 // computeragent.cjs on Linux). The person types it on the card; it comes here in that one job message and nowhere
 // else. sudo gets it through an askpass helper: a small script in a folder only this user can open that asks a unix
-// socket of this process for it. Without a terminal sudo uses the helper with -A, or by itself when DISPLAY is set
-// (tried with sudo 1.9: SUDO_ASKPASS alone is not enough). So the command gets DISPLAY (when it has none), and that
-// folder also has a `sudo` that runs the real one with -A, first on the command's PATH (`binDir`; a login shell on
-// macOS may put /usr/bin first again, DISPLAY covers that and a sudo called by its full path). So it is never on a command
-// line, in the command's environment, in a file or in a log; the socket answers only while that run lasts (at most a
-// few times: sudo asks again after a wrong one), and `done()` closes it, deletes the folder and zeroes the bytes.
-// The output that goes back is masked (`mask`), should a command ever print it. Tests: electron/askpass.test.cjs.
+// socket of this process for it. That folder also has a `sudo`, first on the command's PATH (`binDir`), that runs the
+// real one with -A and gives only it SUDO_ASKPASS (and DISPLAY when there is none: tried with sudo 1.9, without a
+// terminal it uses the helper only then). The command itself gets no SUDO_ASKPASS and no DISPLAY, so a program it
+// starts does not find the helper by its environment; a sudo called by its full path gets no password (sudo says so,
+// the card asks again). The password is never on a command line, in an environment, in a file or in a log; the socket
+// answers only while that run lasts (at most a few times: sudo asks again after a wrong one), and `done()` closes it,
+// deletes the folder, zeroes the bytes and ends sudo's remembered sign-in (`sudo -K`), so later commands without a
+// card do not run as root on it. The output that goes back is masked (`mask`), should a command print it.
+// Limit: the command runs as the same user, so one written to dig out the helper (it is in that folder) could still
+// ask the socket during the run; the card shows the whole command before the person runs it.
+// Tests: electron/askpass.test.cjs.
 
 const fs = require('node:fs');
 const net = require('node:net');
+const { execFileSync } = require('node:child_process');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -39,7 +44,8 @@ async function startAskpass(password, opts = {}) {
   fs.chmodSync(dir, 0o700);
   const sock = path.join(dir, 's');
   const helper = path.join(dir, 'askpass');
-  const realSudo = opts.sudo ?? findSudo(opts.path ?? process.env.PATH ?? '');
+  // `opts.sudo`: the real sudo (null: none, for tests that must not touch this machine's sudo).
+  const realSudo = opts.sudo === undefined ? findSudo(opts.path ?? process.env.PATH ?? '') : opts.sudo;
   let asks = 0;
   const server = net.createServer((c) => {
     if (asks >= (opts.max ?? MAX_ASKS) || !secret.length) return c.destroy();
@@ -60,6 +66,13 @@ async function startAskpass(password, opts = {}) {
     try {
       fs.rmSync(dir, { recursive: true, force: true });
     } catch {}
+    // sudo remembers a right password for a few minutes (for the whole user with timestamp_type=global): end that,
+    // so a later command without a card does not run as root on it. -K needs no password.
+    if (realSudo && asks > 0) {
+      try {
+        execFileSync(realSudo, ['-K'], { stdio: 'ignore', timeout: 3_000 });
+      } catch {}
+    }
   };
   try {
     await new Promise((ok, no) => {
@@ -70,14 +83,17 @@ async function startAskpass(password, opts = {}) {
     const node = opts.node ?? process.execPath;
     const js = "require('net').connect(process.argv[1]).on('error',()=>process.exit(1)).pipe(process.stdout)";
     fs.writeFileSync(helper, `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec ${shq(node)} -e ${shq(js)} ${shq(sock)}\n`, { mode: 0o700 });
-    if (realSudo) fs.writeFileSync(path.join(dir, 'sudo'), `#!/bin/sh\nexec ${shq(realSudo)} -A "$@"\n`, { mode: 0o700 });
+    if (realSudo) fs.writeFileSync(path.join(dir, 'sudo'), `#!/bin/sh\nSUDO_ASKPASS=${shq(helper)}\nexport SUDO_ASKPASS\n[ -n "$DISPLAY" ] || { DISPLAY=:0; export DISPLAY; }\nexec ${shq(realSudo)} -A "$@"\n`, { mode: 0o700 });
   } catch (e) {
     done();
     throw e;
   }
   return {
-    env: { SUDO_ASKPASS: helper, ...(process.env.DISPLAY ? {} : { DISPLAY: ':0' }) },
-    /** Goes first on the command's PATH: the `sudo` there adds -A. */
+    /** Nothing for the command itself: only the `sudo` in `binDir` gets the helper. */
+    env: {},
+    /** The helper (for tests). */
+    helper,
+    /** Goes first on the command's PATH: the `sudo` there adds -A and the helper. */
     binDir: realSudo ? dir : null,
     /** The output with the password replaced, should a command print it. */
     mask: (text) => (plain && plain.length >= 3 && text.includes(plain) ? text.split(plain).join('••••') : text),

@@ -936,7 +936,8 @@ function resumeJobs(conn: Conn) {
     j.away = null;
     const left = Math.max(j.timeoutMs - (Date.now() - j.started), 1_000);
     j.sentTo = conn.agent;
-    conn.ws.send(JSON.stringify({ ...j.msg, timeoutMs: left, resume: true, ...(j.sudo?.length ? { sudo: j.sudo.toString('utf8') } : {}) }));
+    // Never the sudo password again: the same agent already has the job (it took the password on the first send).
+    conn.ws.send(JSON.stringify({ ...j.msg, timeoutMs: left, resume: true }));
   }
 }
 
@@ -1504,7 +1505,7 @@ async function runCard(taskId: string, askId: string, index: number, approver: s
   setState(taskId, ask0, index, { state: 'running', by: approver });
   // Its last lines go live to the task owner's windows (web/Mac.tsx MacCmd); never stored, never to the agent.
   const owner = task.owner ?? undefined;
-  const live = (tail: string, done = false) => broadcast({ type: 'mac-progress', taskId, askId, index, tail: cmd.secret ? '' : tail, ...(done ? { done: true } : {}), ...(owner ? { person: owner } : {}) });
+  const live = (tail: string, done = false) => broadcast({ type: 'mac-progress', taskId, askId, index, tail: cmd.secret ? '' : tail, ...(done ? { done: true } : {}), person: owner ?? '' });
   const r = await runOnMac(task.owner ?? null, taskId, cmd, approver, { sudo, progress: (t) => live(t) });
   live('', true);
   const ask = findAsk(taskId, askId);
@@ -1549,10 +1550,9 @@ function cardDone(taskId: string, cmd: Command, r: MacResult, card: { askId: str
 /** sudo asked for a password and got none (no terminal on the computer): electron/askpass.cjs SUDO_NEEDS_PASSWORD. */
 export const SUDO_NEEDS_PASSWORD = /sudo: (a terminal is required|a password is required|no tty present|no askpass program)/i;
 export const sudoWanted = (r: Pick<MacResult, 'output' | 'error'>) => SUDO_NEEDS_PASSWORD.test(`${r.output}\n${r.error ?? ''}`);
-/** What the agent hears when sudo wanted a password: the card's command field takes it (the agent never sees it). */
 /** run_on_mac's run hit sudo's password prompt: the agent puts the command on a card, where the person types it. */
-export const SUDO_VIA_CARD = (n: string, cw: string) => `sudo needs ${n}'s password, and run_on_mac has no terminal to type it. Do not ask for the password in the chat and do not work around it: put this command on an ask_user card as a command with where: "mac". On the card ${n} types the password into a field at the command and runs it on their ${cw}; only sudo gets it, you never see it.`;
-export const SUDO_ON_CARD = 'sudo needs the password of the person here. Do not ask for it in the chat and do not work around it: the card shows a password field at this command; they type it there and run it, and only sudo gets it.';
+export const SUDO_VIA_CARD = (n: string, cw: string) => `sudo needs ${n}'s password, and run_on_mac has no terminal to type it. Do not ask for the password in the chat and do not work around it: put this command on an ask_user card as a command with where: "mac". On the card ${n} types the password into a field at the command and runs it on their ${cw}; Call it as plain \`sudo\` (not a full path).`;
+export const SUDO_ON_CARD = 'sudo needs the password of the person here. Do not ask for it in the chat and do not work around it: the card shows a password field at this command; they type it there and run it (plain `sudo`, not a full path).';
 
 const tailOf = (r: MacResult) => (r.error ? `${r.output ? `${r.output.slice(-1500)}\n` : ''}${r.error}` : r.output.slice(-1500));
 

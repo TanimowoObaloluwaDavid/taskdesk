@@ -583,7 +583,8 @@ export const DE_LOGINS: Record<string, string> = {
   'Wrong password: type it again': 'Falsches Passwort: gib es noch einmal ein',
   'Password for sudo on {name}': 'Passwort für sudo auf {name}',
   'A command with a password runs only while your computer is connected': 'Ein Befehl mit Passwort läuft nur, solange dein Computer verbunden ist',
-  'Runs it once with this password; only sudo on {name} gets it, the agent never sees it and nothing keeps it': 'Führt ihn einmal mit diesem Passwort aus; nur sudo auf {name} bekommt es, der Agent sieht es nie und nichts speichert es',
+  'Runs it once with this password for sudo on {name}; the agent does not get it and nothing keeps it after the run. Run only commands you trust: they run as root':
+    'Führt ihn einmal mit diesem Passwort für sudo auf {name} aus; der Agent bekommt es nicht, und nach dem Lauf behält es nichts. Führe nur Befehle aus, denen du vertraust: Sie laufen als root',
   'sudo did not take the password. Type it again and run.': 'sudo hat das Passwort nicht angenommen. Gib es noch einmal ein und führe den Befehl aus.',
   'sudo needs your password. Type it and run.': 'sudo braucht dein Passwort. Gib es ein und führe den Befehl aus.',
   'The last lines while it runs': 'Die letzten Zeilen, während er läuft',

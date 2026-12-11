@@ -588,7 +588,7 @@ export function MacCmd({
             disabled={!online || !can}
             maxLength={1024}
           />
-          <Button type="submit" size="sm" variant={ok ? "outline" : "primary"} disabled={!online || !can} tip={!can ? tip : !online ? tr("A command with a password runs only while your computer is connected") : tr("Runs it once with this password; only sudo on {name} gets it, the agent never sees it and nothing keeps it", { name })}>
+          <Button type="submit" size="sm" variant={ok ? "outline" : "primary"} disabled={!online || !can} tip={!can ? tip : !online ? tr("A command with a password runs only while your computer is connected") : tr("Runs it once with this password for sudo on {name}; the agent does not get it and nothing keeps it after the run. Run only commands you trust: they run as root", { name })}>
             {run ? <I.repeat /> : <I.play />} {label} {n && <kbd>{n}</kbd>}
           </Button>
         </form>

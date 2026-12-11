@@ -392,8 +392,8 @@ function createAgent({ server, platform = platformName(), host = os.hostname(), 
       let out = '';
       let late = false;
       const add = (d) => {
-        out = (out + d.toString()).slice(-OUTPUT_MAX * 2);
-        if (extra.onOutput) extra.onOutput(mask(out.slice(-LIVE_TAIL)));
+        out = mask(out + d.toString()).slice(-OUTPUT_MAX * 2);
+        if (extra.onOutput) extra.onOutput(out.slice(-LIVE_TAIL));
       };
       p.stdout.on('data', add);
       p.stderr.on('data', add);

@@ -19,19 +19,20 @@ function fakeSudo(dir) {
   return bin;
 }
 
-test('sudo gets the password through the askpass helper, never on a command line or in the environment', { skip: !unix }, async () => {
+test('sudo gets the password through the askpass helper, never on a command line or in the command environment', { skip: !unix }, async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'askpass-test-'));
-  const sudo = fakeSudo(tmp);
-  const a = await startAskpass('s3cret pass\'"$x');
+  const real = fakeSudo(tmp);
+  const a = await startAskpass('s3cret pass\'"$x', { sudo: real });
   try {
-    const helper = a.env.SUDO_ASKPASS;
-    const dir = path.dirname(helper);
+    const dir = path.dirname(a.helper);
     assert.equal(fs.statSync(dir).mode & 0o777, 0o700, 'only this user opens the folder');
-    assert.ok(!fs.readFileSync(helper, 'utf8').includes('s3cret'), 'the helper script does not hold the password');
-    assert.deepEqual(Object.keys(a.env).filter((k) => k !== 'DISPLAY'), ['SUDO_ASKPASS'], 'the command gets only the helper path');
-    assert.ok(Object.values(a.env).every((v) => !v.includes('s3cret')));
-    const r = await run(sudo, ['whoami'], { ...process.env, ...a.env, WANT: 's3cret pass\'"$x' });
-    assert.match(r.stdout, /ran as root: whoami/);
+    assert.ok(!fs.readFileSync(a.helper, 'utf8').includes('s3cret'), 'the helper script does not hold the password');
+    assert.deepEqual(a.env, {}, 'the command itself gets no SUDO_ASKPASS: only the sudo first on its PATH has it');
+    const env = { ...process.env, WANT: 's3cret pass\'"$x' };
+    delete env.SUDO_ASKPASS;
+    const r = await run('/bin/sh', ['-c', 'echo "env:${SUDO_ASKPASS:-none}"; sudo whoami'], { ...env, PATH: `${a.binDir}:${env.PATH}` });
+    assert.match(r.stdout, /env:none/);
+    assert.match(r.stdout, /ran as root: -A whoami/);
     assert.equal(a.asks(), 1);
   } finally {
     a.done();
@@ -39,9 +40,21 @@ test('sudo gets the password through the askpass helper, never on a command line
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
+test('after a run that used the password, sudo forgets it (sudo -K), so later commands do not run as root on it', { skip: !unix }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'askpass-test-'));
+  const log = path.join(tmp, 'log');
+  const real = path.join(tmp, 'realsudo');
+  fs.writeFileSync(real, `#!/bin/sh\necho "$*" >> '${log}'\n[ "$1" = "-K" ] && exit 0\n"$SUDO_ASKPASS" >/dev/null\n`, { mode: 0o755 });
+  const a = await startAskpass('pw-k', { sudo: real });
+  await run(path.join(a.binDir, 'sudo'), ['true'], process.env);
+  a.done();
+  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), ['-A true', '-K']);
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
 test('after the run the helper gives nothing: the folder is gone and the socket closed', { skip: !unix }, async () => {
-  const a = await startAskpass('pw-123');
-  const helper = a.env.SUDO_ASKPASS;
+  const a = await startAskpass('pw-123', { sudo: null });
+  const helper = a.helper;
   a.done();
   assert.ok(!fs.existsSync(path.dirname(helper)));
   const r = await run('/bin/sh', ['-c', `"${helper}"`], process.env);
@@ -51,9 +64,9 @@ test('after the run the helper gives nothing: the folder is gone and the socket 
 });
 
 test('the helper answers at most a few times in one run (sudo asks again after a wrong one, nothing else gets it)', { skip: !unix }, async () => {
-  const a = await startAskpass('again', { max: 2 });
+  const a = await startAskpass('again', { max: 2, sudo: null });
   try {
-    const ask = async () => (await run(a.env.SUDO_ASKPASS, [], process.env)).stdout;
+    const ask = async () => (await run(a.helper, [], process.env)).stdout;
     assert.equal(await ask(), 'again\n');
     assert.equal(await ask(), 'again\n');
     assert.equal(await ask(), '');
@@ -78,7 +91,7 @@ test('a sudo first on the PATH runs the real one with -A (sudo asks the helper o
 });
 
 test('output that holds the password is masked', { skip: !unix }, async () => {
-  const a = await startAskpass('hunter22');
+  const a = await startAskpass('hunter22', { sudo: null });
   try {
     assert.equal(a.mask('echo hunter22 done hunter22'), 'echo •••• done ••••');
     assert.equal(a.mask('nothing here'), 'nothing here');

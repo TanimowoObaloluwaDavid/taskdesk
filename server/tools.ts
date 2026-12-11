@@ -318,7 +318,7 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
               command: z.string(),
               cwd: z.string().optional(),
               secret: z.boolean().optional().describe(`true when ${n} types a secret; output is not sent back`),
-              ...(computer ? { where: z.enum(['server', 'mac']).optional().describe(`"mac": runs on ${n}'s ${cw} after their click (Run on ${cw}), not in the server's terminal. Prefer run_on_mac for a single step there, except a \`sudo\` step that needs ${n}'s password: that goes here, the card gives ${n} a password field at the command (only sudo gets it, you never see it) and shows the live output and exit code.`) } : {}),
+              ...(computer ? { where: z.enum(['server', 'mac']).optional().describe(`"mac": runs on ${n}'s ${cw} after their click (Run on ${cw}), not in the server's terminal. Prefer run_on_mac for a single step there, except a \`sudo\` step that needs ${n}'s password: that goes here, the card gives ${n} a password field at the command (only sudo gets it, you never see it; call it as plain \`sudo\`, not by its full path) and shows the live output and exit code.`) } : {}),
             }),
           )
           .optional()

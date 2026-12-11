@@ -189,14 +189,19 @@ test('secret output is neither returned nor kept', async () => {
 // A stand-in for sudo on the computer: like the real one without a terminal, it reads the password from
 // $SUDO_ASKPASS (electron/askpass.cjs) and runs nothing without the right one.
 const PW = `pw-${randomBytes(6).toString('hex')}`;
-const fakeSudo = path.join(dir, 'fake-sudo');
-fs.writeFileSync(fakeSudo, `#!/bin/sh\n[ -n "$SUDO_ASKPASS" ] || { echo "sudo: a terminal is required to read the password; either use the -S option to read from standard input or configure an askpass helper" >&2; exit 1; }\n[ "$("$SUDO_ASKPASS")" = "${PW}" ] || { echo "sudo: 1 incorrect password attempt" >&2; exit 1; }\necho "as root: $*"\n`, { mode: 0o755 });
+// It is the `sudo` first on this process's PATH, so the computer's shim (askpass.cjs) runs it with the helper; the command
+// calls plain `sudo` (by its full path it would get no password).
+const fakeBin = path.join(dir, 'fake-bin');
+fs.mkdirSync(fakeBin, { recursive: true });
+const fakeSudo = path.join(fakeBin, 'sudo');
+process.env.PATH = `${fakeBin}:${process.env.PATH}`;
+fs.writeFileSync(fakeSudo, `#!/bin/sh\n[ -n "$SUDO_ASKPASS" ] || { echo "sudo: a terminal is required to read the password; either use the -S option to read from standard input or configure an askpass helper" >&2; exit 1; }\n[ "$("$SUDO_ASKPASS")" = "${PW}" ] || { echo "sudo: 1 incorrect password attempt" >&2; exit 1; }\necho "as root: $(echo "$*" | sed "s/^-A //")"\n`, { mode: 0o755 });
 
 test('a sudo command of a card runs with the password typed on the card; it is in no event, log, broadcast or agent text', { skip: process.platform === 'win32' }, async () => {
   const seen: string[] = [];
   const off = store.onChange((m) => seen.push(JSON.stringify(m)));
   const before = heard.length;
-  const ask = card(`${fakeSudo} id -u; echo done`);
+  const ask = card('sudo id -u; echo done');
   const secret = Buffer.from(PW, 'utf8');
   assert.equal(mc.approveCardCommand(task.id, ask.id, 0, 'Ann', secret), 'running');
   await until(() => runsOf(ask.id).length === 1, 'sudo run');
