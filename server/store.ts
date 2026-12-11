@@ -249,8 +249,9 @@ export type WorkflowJob = { id: string; cron: string; prompt: string; title?: st
  *  crash retry, a restart) go on in it. The person's next message goes to the task's own session with a handover.
  *  `input`: what changes from run to run (the gate's output, cards still open). It is not in the run's first message,
  *  so that message is the same every run and the prompt cache holds its whole start; the agent reads it with the
- *  `run_input` tool. `connectors`: the job's (WorkflowJob.connectors). */
-export type FreshRun = { jobId: string; sessionId: string | null; lastUuid: string | null; model?: string; startedAt: number; input?: string; connectors?: string[] };
+ *  `run_input` tool exactly once (`inputRead`); a repeat gets pointed to the tool for its actual next step.
+ *  `connectors`: the job's (WorkflowJob.connectors). */
+export type FreshRun = { jobId: string; sessionId: string | null; lastUuid: string | null; model?: string; startedAt: number; input?: string; inputRead?: boolean; connectors?: string[] };
 export type Workflow = { jobs: WorkflowJob[] };
 
 export type Link = { label: string; url: string };

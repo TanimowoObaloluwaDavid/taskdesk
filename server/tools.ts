@@ -596,10 +596,17 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
         return text('Workflow stopped. No more scheduled runs.');
       },
     ),
-    def('run_input', `In a fresh scheduled run: this run's input (the gate's output, cards still open for ${n}). Call it first in every scheduled run.`, {}, async () => {
+    def('run_input', `In a fresh scheduled run: this run's input (the gate's output, cards still open for ${n}). Call it exactly once, as the first tool call of the run; never again in that run.`, {}, async () => {
       const t = getTask(taskId);
       const fr = t?.freshRun;
       if (!fr) return text('No scheduled run in progress.');
+      if (fr.inputRead) {
+        return text(
+          '`run_input` was already read for this scheduled run. It is only the first step, never the next action or a completion report. Continue with the tool for the actual task: `api` for a Taskdesk API call, `report_done` with a summary when finished, or `ask_user` when the person must decide. Do not call `run_input` again in this run.',
+          true,
+        );
+      }
+      updateTask(taskId, { freshRun: { ...fr, inputRead: true } });
       const input = fr.input?.trim() || 'Nothing: no gate output and no open cards for this run.';
       // A Bot starts each wake-up from its work list (worklist.ts), read live.
       return text(t?.bot ? `${input}\n\n${workText(t.work)}` : input);

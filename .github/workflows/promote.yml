@@ -131,7 +131,8 @@ jobs:
           TO: ${{ inputs.to || 'beta' }}
           COMMIT: ${{ inputs.commit }}
           NIGHTLY: ${{ (github.event_name == 'schedule' || inputs.nightly) && '--nightly' || '' }}
-          HAS_RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN != '' }}
+          # A token that may tag such a commit: the release app or RELEASE_TOKEN (docs/RELEASING.md, "Release token").
+          HAS_RELEASE_TOKEN: ${{ vars.RELEASE_APP_CLIENT_ID != '' || secrets.RELEASE_TOKEN != '' }}
         run: node scripts/promote.mjs plan --to "$TO" --commit "$COMMIT" --out "$RUNNER_TEMP/plan.json" $NIGHTLY ${{ inputs.older_desktop && '--older-desktop' || '' }} ${{ inputs.dry_run && '--dry-run' || '' }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.plan.outcome == 'success'
@@ -157,13 +158,34 @@ jobs:
         with:
           name: plan
           path: ${{ runner.temp }}
+      - name: Release app token
+        # The GitHub App "Taskdesk Release" (docs/RELEASING.md, "Release token"), once the variable
+        # RELEASE_APP_CLIENT_ID is set: a token for this repository only, valid for an hour. If it fails, the step
+        # below still tags with RELEASE_TOKEN, then GITHUB_TOKEN, and "Release app token failed" turns the run red.
+        id: app-token
+        if: vars.RELEASE_APP_CLIENT_ID != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
       - name: Tag and release
         env:
           # GITHUB_TOKEN may not tag a commit whose workflow files differ from master's (a beta behind master after a
-          # workflow change, #524); RELEASE_TOKEN (Contents + Workflows write), when set, can. Without it the step
-          # fails with the command to make the tag by hand.
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          # workflow change, #524); the release app's token (Contents + Workflows write) can, and RELEASE_TOKEN until
+          # the app is set. Without either the step fails with the command to make the tag by hand.
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.RELEASE_TOKEN || github.token }}
         run: node scripts/promote.mjs release --plan "$RUNNER_TEMP/plan.json"
+      - name: Release app token failed
+        # RELEASE_APP_CLIENT_ID is set, but no app token could be made (a wrong ID or key, the app not installed on
+        # this repository, GitHub down). The tag above went on with the fallback; this makes the broken setup visible
+        # instead of quietly using RELEASE_TOKEN or GITHUB_TOKEN for good.
+        if: ${{ !cancelled() && steps.app-token.outcome == 'failure' }}
+        run: |
+          echo "::error::The release app's token could not be made (step \"Release app token\"): check the variable RELEASE_APP_CLIENT_ID, the secret RELEASE_APP_KEY and the app's installation (docs/RELEASING.md, \"Release token\")."
+          exit 1
 
   # A beta's phone builds go out only once its tag exists (needs release). A night without a beta (skip) still retries
   # the current beta's iPhone build; stable keeps its phones independent of the tag job.

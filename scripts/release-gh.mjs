@@ -210,8 +210,8 @@ export const filesBetween = (base, head) => base ? (gh(`repos/${REPO}/compare/${
  * The nightly beta (promote.yml on schedule): the plan of planBeta for the commit pickNightly chooses, or
  * { to: 'beta', skip: <reason>, ios } when nothing qualifies tonight; `ios` is then the current beta's iPhone build, so
  * the iPhone job submits it to Apple's review again when an earlier night found another build in review.
- * `releaseToken`: whether the workflow has RELEASE_TOKEN (without it GitHub refuses a tag on a commit whose workflow
- * files differ from master's).
+ * `releaseToken`: whether the workflow has a release token, the release app or RELEASE_TOKEN (without one GitHub refuses
+ * a tag on a commit whose workflow files differ from master's; docs/RELEASING.md, "Release token").
  */
 export async function planNightly({ releaseToken = true } = {}) {
   const tags = allTags()
@@ -236,9 +236,9 @@ export async function planNightly({ releaseToken = true } = {}) {
     regressions,
     filesSince: (sha) => filesBetween(lastSha, sha),
     lastBetaHours: last ? hoursSince(releaseDate(last.tag, lastSha)) : null,
-    // Without RELEASE_TOKEN GitHub refuses a tag on a commit whose workflow files differ from master's.
+    // Without a release token GitHub refuses a tag on a commit whose workflow files differ from master's.
     tagOk: (sha) => releaseToken || !(gh(`repos/${REPO}/compare/${sha}...${head.sha}`, { jq: '.files[]?.filename | tojson' }) ?? []).some((f) => f.startsWith('.github/workflows/'))
-      || `${sha.slice(0, 8)} has other workflow files than ${BRANCH}, and without the secret RELEASE_TOKEN GitHub refuses its tag`,
+      || `${sha.slice(0, 8)} has other workflow files than ${BRANCH}, and without a release token (the release app or the secret RELEASE_TOKEN) GitHub refuses its tag`,
   })
   if (r.skip) return skip(r.skip)
   let p
