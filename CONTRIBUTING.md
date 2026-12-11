@@ -72,3 +72,7 @@ Taskdesk is MIT-licensed. By opening a pull request you agree that your contribu
 ## Conduct
 
 Be kind and assume good intent. The [Code of Conduct](CODE_OF_CONDUCT.md) applies everywhere in the project.
+
+## Thank you
+
+Thank you to everyone who reports a bug, answers a question or sends a pull request: Taskdesk gets better with each one. If Taskdesk is useful to you, a star helps other people find it.

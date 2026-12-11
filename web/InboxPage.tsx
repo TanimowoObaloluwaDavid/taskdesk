@@ -42,11 +42,16 @@ import { RemindDialog } from "./dialogs.tsx";
 import { HtmlMail, TextMail } from "./MailBody.tsx";
 import { LabelPicker, type MailLabel } from "./MailLabels.tsx";
 import { SlackMessage, SlackPlace, useSlackEmoji } from "./SlackBody.tsx";
+import { cachedSlack, loadSlack, patchSlack, prefetchSlack, viewKey } from "./slackcache.ts";
+
+/** How long a conversation waits for the first read of its Slack look before it shows the plain text. */
+const SLACK_WAIT_MS = 4000;
 import { SlackCompose } from "./SlackCompose.tsx";
 import { emojify, toggleReaction, toSlackText, type Member } from "./slackview.ts";
 import type { SlackView } from "../kit/lib/slackview.mjs";
 import { fileSize, formatAddr, parseAddrs, recipientsLine, replyRecipients } from "./mailview.ts";
 import { INBOX_ACT, INBOX_COMPOSE, queueAct, setInboxSel, takeAct, THREAD_ACTS, type InboxAct } from "./inboxcommands.ts";
+import { addQuerySplit, canRemoveSplit, currentSplit, moveSplit, removeSplit, renameSplit, splitLabel, splitLists, splitsOf, stepSplit, type InboxSplit } from "./inboxsplits.ts";
 
 type MailMsg = NonNullable<Awaited<ReturnType<typeof api.inboxMail>>["messages"]>[number];
 /** What the compose under the thread does: Reply (sender), Reply all, or Forward; `msg` the message it answers. */
@@ -78,7 +83,7 @@ function SnoozeDialog({ t, now, onPick, onClear, onClose }: { t: InboxThread; no
 /** "sonnet" → "Sonnet"; full model ids stay as they are. */
 const niceModel = (m: string) => (/^[a-z]+$/.test(m) ? m[0].toUpperCase() + m.slice(1) : m);
 
-export type InboxState = { sources: InboxSource[]; threads: (InboxThread & { count?: number })[]; auto?: InboxAuto; rules?: string };
+export type InboxState = { sources: InboxSource[]; threads: (InboxThread & { count?: number })[]; auto?: InboxAuto; rules?: string; splits?: InboxSplit[] | null };
 
 // English keys, translated where shown.
 const LEVELS = ["Read only", "Drafts", "Sends routine replies", "Sends replies"];
@@ -249,6 +254,140 @@ const REMOTE_AFTER_MS = 350;
 const opensHere = (s?: { channel: string; connector?: string }) => !!s?.connector && (s.channel === "email" || s.channel === "slack");
 const farKey = (h: Pick<InboxRemoteHit, "source" | "ext">) => `far:${h.source}:${h.ext}`;
 
+/** The split tabs across the top of the list, like Superhuman's: "Important 3 · Other 12 · Slack 4". */
+function SplitTabs(p: {
+  splits: InboxSplit[];
+  lists: Map<string, unknown[]>;
+  cur: string;
+  onPick: (id: string) => void;
+  editing: boolean;
+  onEdit: () => void;
+  onSearch: () => void;
+  /** The channel the list is filtered to (⌘K), shown as a chip that goes back to every channel. */
+  only?: InboxSource;
+  onAll: () => void;
+}) {
+  const tr = useT();
+  return (
+    <div className="ib-tabs" role="tablist" aria-label={tr("Splits")}>
+      {p.splits.map((x, i) => {
+        const n = p.lists.get(x.id)?.length ?? 0;
+        return (
+          <span key={x.id} className="ib-tabs-item">
+            {i > 0 && (
+              <span className="ib-tab-dot" aria-hidden>
+                ·
+              </span>
+            )}
+            {/* design-lint: allow plain text tabs like Superhuman's (no pill or box) */}
+            <button type="button" role="tab" aria-selected={x.id === p.cur} className={`ib-tab${x.id === p.cur ? " on" : ""}`} data-tip={tr("Split · Tab, ⇧Tab")} onClick={() => p.onPick(x.id)}>
+              {splitLabel(x, tr)}
+              {n > 0 && <span className="ib-tab-n">{n}</span>}
+            </button>
+          </span>
+        );
+      })}
+      <span className="ib-tabs-tools">
+        <IconButton label={tr("New split from a search")} tip={tr("New split: search, then Make a split · /")} onClick={p.onSearch}>
+          <I.plus />
+        </IconButton>
+        <IconButton label={tr("Edit splits")} tip={tr("Edit splits: rename, reorder, remove")} on={p.editing} onClick={p.onEdit}>
+          <I.pencil />
+        </IconButton>
+      </span>
+      {p.only && (
+        <span className="ib-only">
+          <Chip on onClick={p.onAll}>
+            <SrcBadge s={p.only} small /> {p.only.label || p.only.account} ×
+          </Chip>
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** What a split takes, in a few words. */
+function splitWhat(s: InboxSplit, tr: (k: string, v?: Record<string, string>) => string): string {
+  if (s.kind === "important") return tr("Needs you and drafts ready");
+  if (s.kind === "other") return tr("Everything no other split takes");
+  if (s.kind === "channel") return tr("Every conversation in {channel}", { channel: channelName(s.value ?? "") });
+  return tr("Search: {query}", { query: s.value ?? "" });
+}
+
+/** Edit the splits in place under the tabs (no dialog): rename, move left or right, remove; a new one from a search. */
+function SplitEditor({ splits, save, onClose, onSearch }: { splits: InboxSplit[]; save: (next: InboxSplit[] | null, what: string) => void; onClose: () => void; onSearch: () => void }) {
+  const tr = useT();
+  const [q, setQ] = useState("");
+  const [name, setName] = useState("");
+  const add = () => {
+    const text = q.trim();
+    if (!text) return;
+    save(addQuerySplit(splits, text, name), tr("Made the split {name}", { name: name.trim() || text }));
+    setQ("");
+    setName("");
+  };
+  return (
+    <section className="ib-splits-edit" aria-label={tr("Edit splits")}>
+      {splits.map((x, i) => (
+        <div key={x.id} className="ib-se-row">
+          <input
+            defaultValue={x.name ?? ""}
+            placeholder={splitLabel(x, tr)}
+            aria-label={tr("Name of the split")}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+              if (e.key === "Escape") ((e.target as HTMLInputElement).value = x.name ?? ""), (e.target as HTMLInputElement).blur();
+            }}
+            onBlur={(e) => {
+              const v = e.target.value.trim();
+              if (v !== (x.name ?? "")) save(renameSplit(splits, x.id, v), tr("Renamed the split {name}", { name: v || splitLabel({ ...x, name: undefined }, tr) }));
+            }}
+          />
+          <span className="ib-se-what" data-tip={splitWhat(x, tr)}>
+            {splitWhat(x, tr)}
+          </span>
+          <span className="ib-se-acts">
+            <IconButton label={tr("Move left")} tip={tr("Move left")} disabled={i === 0} onClick={() => save(moveSplit(splits, x.id, -1), tr("Moved the split {name}", { name: splitLabel(x, tr) }))}>
+              <I.back />
+            </IconButton>
+            <IconButton label={tr("Move right")} tip={tr("Move right")} disabled={i === splits.length - 1} onClick={() => save(moveSplit(splits, x.id, 1), tr("Moved the split {name}", { name: splitLabel(x, tr) }))}>
+              <I.forward />
+            </IconButton>
+            <IconButton
+              label={tr("Remove the split")}
+              tip={canRemoveSplit(x) ? tr("Remove the split (Z brings it back)") : tr("Other stays: it holds everything else")}
+              disabled={!canRemoveSplit(x)}
+              onClick={() => save(removeSplit(splits, x.id), tr("Removed the split {name}", { name: splitLabel(x, tr) }))}
+            >
+              <I.close />
+            </IconButton>
+          </span>
+        </div>
+      ))}
+      <div className="ib-se-row">
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder={tr("New split: name")} aria-label={tr("Name of the new split")} onKeyDown={(e) => e.key === "Enter" && add()} />
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={tr("Search, e.g. from:github.com")} aria-label={tr("Search of the new split")} spellCheck={false} onKeyDown={(e) => e.key === "Enter" && add()} />
+        <Button size="sm" disabled={!q.trim()} onClick={add}>
+          {tr("Add")}
+        </Button>
+      </div>
+      <div className="ib-se-foot">
+        <span>{tr("A conversation shows in the first split that takes it: searches and channels first, then Important, then Other.")}</span>
+        <span className="ib-sp" />
+        <Button size="sm" variant="ghost" onClick={onSearch}>
+          {tr("Try a search first")}
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => save(null, tr("Splits back to the defaults"))}>
+          {tr("Defaults")}
+        </Button>
+        <Button size="sm" onClick={onClose}>
+          {tr("Done")}
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 export function InboxList(props: {
   data: InboxState | null;
   now: number;
@@ -265,6 +404,9 @@ export function InboxList(props: {
   // The view and the channel filter survive opening a conversation and coming back (this device, `kept`).
   const [view, setView] = useKept<InboxView | "channels">("inbox:view", "inbox");
   const [source, setSource] = useKept<string | null>("inbox:source", null);
+  // The split tab picked (inboxsplits.ts), kept like the view; Tab and ⇧Tab move between them.
+  const [splitPick, setSplitPick] = useKept<string | null>("inbox:split", null);
+  const [editSplits, setEditSplits] = useState(false);
   const [cursor, setCursor] = useState<string | null>(null);
   const [snoozing, setSnoozing] = useState<string | null>(null);
   const threads = data?.threads ?? [];
@@ -323,12 +465,18 @@ export function InboxList(props: {
   const sources = data?.sources ?? [];
   // A channel that was removed since falls back to All.
   const src = source && sources.some((s) => s.id === source) ? source : null;
-  // Done and snooze act at once, like Superhuman: the row slides out and folds up (`leaving`, ~200 ms, styles.css
+  // Done and snooze act at once, like Superhuman: the row fades and folds up (`leaving`, 150 ms, css/inbox-split.css
   // `.ib-row-wrap.leaving`), then stays hidden (`gone`) until the server's list no longer has it in this view; the
   // cursor is on the next row from the first frame. A failed call brings the row back.
   const [leaving, setLeaving] = useState<ReadonlySet<string>>(new Set());
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
-  const shownAll = useMemo(() => (view === "channels" ? [] : viewThreads(threads, view, now, src)), [threads, view, now, src]);
+  // The person's edits show at once; the service's list takes over once it has them (`mine` until then).
+  const [mine, setMine] = useState<{ splits: InboxSplit[] | null; from: InboxSplit[] | null | undefined } | null>(null);
+  const savedSplits = mine && mine.from === data?.splits ? mine.splits : data?.splits;
+  const splits = useMemo(() => splitsOf(savedSplits, sources), [savedSplits, sources]);
+  const lists = useMemo(() => splitLists(threads, splits, sources, now, src), [threads, splits, sources, now, src]);
+  const split = currentSplit(splits, splitPick, lists);
+  const shownAll = useMemo(() => (view === "channels" ? [] : view === "inbox" ? lists.get(split.id) ?? [] : viewThreads(threads, view, now, src)), [threads, view, now, src, lists, split.id]);
   useEffect(() => {
     // The server caught up: forget hidden rows it no longer lists here (a thread that comes back shows again).
     setGone((g) => {
@@ -342,6 +490,15 @@ export function InboxList(props: {
   // Keys and the cursor skip rows on their way out.
   const live = useMemo(() => list.filter((t) => !leaving.has(t.id)), [list, leaving]);
   const byId = useMemo(() => new Map(sources.map((s) => [s.id, s])), [sources]);
+  // The Slack conversations at the top of the list read ahead (a moment after the list settles), so the one opened
+  // next shows in its Slack look at once; a row under the mouse too.
+  const isSlackT = useCallback((t: InboxThread) => !!byId.get(t.source)?.connector && byId.get(t.source)?.channel === "slack", [byId]);
+  useEffect(() => {
+    const top = shownAll.slice(0, 12).filter(isSlackT);
+    if (!top.length) return;
+    const timer = window.setTimeout(() => prefetchSlack(top, 4), 800);
+    return () => window.clearTimeout(timer);
+  }, [shownAll, isSlackT]);
   const cur = live.find((t) => t.id === cursor) ?? live[0];
 
   const away = useCallback(
@@ -363,7 +520,7 @@ export function InboxList(props: {
       }
       setCursor(neighbour(live, t.id));
       setLeaving((l) => new Set(l).add(t.id));
-      const ms = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? 0 : 200;
+      const ms = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? 0 : 150;
       window.setTimeout(() => {
         setGone((g) => new Set(g).add(t.id));
         setLeaving((l) => {
@@ -385,6 +542,48 @@ export function InboxList(props: {
       );
     },
     [live, flash],
+  );
+  /** One edit of the splits: shown at once, saved for the person, Z puts the list before it back. */
+  const saveSplits = useCallback(
+    (next: InboxSplit[] | null, what: string) => {
+      const before = savedSplits ?? null;
+      const from = data?.splits;
+      setMine({ splits: next, from });
+      const put = (v: InboxSplit[] | null) => api.inboxSetSplits(v).finally(() => window.dispatchEvent(new Event(INBOX_EVENT)));
+      undoable(what, () => put(next), () => (setMine({ splits: before, from: data?.splits }), put(before))).then(
+        () => flash(what, { undo: true }),
+        (e: Error) => (setMine(null), flash(e.message)),
+      );
+    },
+    [savedSplits, data?.splits, flash],
+  );
+  const goSplit = useCallback(
+    (id: string) => {
+      setView("inbox");
+      setSplitPick(id);
+      setCursor(null);
+    },
+    [setView, setSplitPick],
+  );
+  const splitFromSearch = useCallback(
+    (text: string) => {
+      const next = addQuerySplit(splits, text);
+      const added = next.find((x) => !splits.some((y) => y.id === x.id))!;
+      saveSplits(next, tr("Made the split {name}", { name: text }));
+      closeSearchRef.current?.();
+      goSplit(added.id);
+    },
+    [splits, saveSplits, goSplit, tr],
+  );
+  const closeSearchRef = useRef<(() => void) | null>(null);
+  /** The agent icon (and A): opens the conversation with the cursor in its own agent's reply box. */
+  const askRow = useCallback(
+    (t: InboxThread) => {
+      queueAct(t.id, "ask");
+      if (keptQuery !== null) keptScur = t.id;
+      props.onOpen(t.id);
+    },
+    [props],
   );
   const done = useCallback(
     (t: InboxThread) =>
@@ -433,6 +632,7 @@ export function InboxList(props: {
     setRemote(null);
     setScur(null);
   }, [setQuery]);
+  closeSearchRef.current = closeSearch;
   /** J/K, ↑/↓ over the results: the Inbox's first, then the mailbox's. */
   const stepSearch = useCallback(
     (d: 1 | -1) => {
@@ -479,8 +679,8 @@ export function InboxList(props: {
   // The selected conversation, for ⌘K (inboxcommands.ts): the search's cursor while searching, else the list's.
   const selected = searching ? found.local.find((x) => x.id === scurKey) ?? null : view === "channels" ? null : cur ?? null;
   useEffect(() => {
-    setInboxSel({ thread: selected, open: false, starred: null, sources });
-  }, [selected, sources]);
+    setInboxSel({ thread: selected, open: false, starred: null, sources, splits: view === "inbox" ? splits.map((x) => ({ id: x.id, name: splitLabel(x, tr) })) : undefined, query: searching && q ? q : undefined });
+  }, [selected, sources, splits, view, searching, q, tr]);
   useEffect(() => () => setInboxSel(null), []);
   /** One command of ⌘K or a key (inboxcommands.ts) on the selected conversation, or on the list itself. */
   const act = useCallback(
@@ -488,6 +688,10 @@ export function InboxList(props: {
       if (a === "compose") return void window.dispatchEvent(new Event(INBOX_COMPOSE));
       if (a === "search") return openSearch();
       if (a.startsWith("view:")) return closeSearch(), setView(a.slice(5) as InboxView | "channels");
+      if (a === "splits:next" || a === "splits:prev") return closeSearch(), goSplit(stepSplit(splits, split.id, a === "splits:next" ? 1 : -1));
+      if (a === "splits:search") return void (q && splitFromSearch(q));
+      if (a === "splits:edit") return closeSearch(), setView("inbox"), setEditSplits(true);
+      if (a.startsWith("split:")) return closeSearch(), goSplit(a.slice(6));
       if (a.startsWith("source:")) return closeSearch(), setView("inbox"), setSource(a === "source:all" ? null : a.slice(7));
       const t = selected;
       if (!t) return;
@@ -495,6 +699,7 @@ export function InboxList(props: {
       if (a === "snooze") return setSnoozing(t.id);
       if (a === "read" || a === "unread") return markRead(t, a === "unread");
       if (a === "open") return void (t.url && window.open(t.url, "_blank", "noopener"));
+      if (a === "ask") return askRow(t);
       // Reply, Star, Label, Trash: in the open thread (it runs the command once it has opened).
       if (THREAD_ACTS.has(a)) {
         queueAct(t.id, a);
@@ -502,7 +707,7 @@ export function InboxList(props: {
         props.onOpen(t.id);
       }
     },
-    [selected, done, markRead, openSearch, closeSearch, setView, setSource, searching, props],
+    [selected, done, markRead, openSearch, closeSearch, setView, setSource, searching, props, splits, split.id, goSplit, q, splitFromSearch],
   );
   useEffect(() => {
     const on = (e: Event) => act((e as CustomEvent<InboxAct>).detail);
@@ -531,10 +736,15 @@ export function InboxList(props: {
         if (!t) return;
         if (k === "e") return take(), done(t);
         if (k === "h") return take(), setSnoozing(t.id);
+        if (k === "a") return take(), askRow(t);
         return;
       }
       if (k === "Escape" && view !== "inbox") return take(), setView("inbox");
       if (view === "channels") return;
+      // Tab and ⇧Tab: the next or previous split, like Superhuman.
+      const ae = document.activeElement;
+      const here = !ae || ae === document.body || !!ae.closest(".ib-page");
+      if (k === "Tab" && here && view === "inbox" && splits.length > 1) return take(), goSplit(stepSplit(splits, split.id, e.shiftKey ? -1 : 1));
       const i = cur ? live.indexOf(cur) : -1;
       if (k === "j" || k === "ArrowDown") return take(), setCursor(live[Math.min(live.length - 1, i + 1)]?.id ?? null);
       if (k === "k" || k === "ArrowUp") return take(), setCursor(live[Math.max(0, i - 1)]?.id ?? null);
@@ -542,10 +752,11 @@ export function InboxList(props: {
       if (k === "Enter" || k === "o") return take(), props.onOpen(cur.id);
       if (k === "e") return take(), done(cur);
       if (k === "h") return take(), setSnoozing(cur.id);
+      if (k === "a") return take(), askRow(cur);
     };
     window.addEventListener("keydown", on, true);
     return () => window.removeEventListener("keydown", on, true);
-  }, [list, live, cur, view, done, props, searching, openSearch, closeSearch, stepSearch, openKey, scurKey, found.local, act, selected, sources]);
+  }, [list, live, cur, view, done, props, searching, openSearch, closeSearch, stepSearch, openKey, scurKey, found.local, act, selected, sources, splits, split.id, goSplit, askRow]);
 
   const counts = useMemo(() => sourceCounts(threads, now), [threads, now]);
 
@@ -559,7 +770,8 @@ export function InboxList(props: {
     return (
       <div key={t.id} className={`ib-row-wrap ${o.leaving ? "leaving" : ""}`}>
         {o.head && <div className="ib-group">{o.head}</div>}
-        <div role="option" data-key={t.id} aria-selected={o.sel} className={`ib-row ${o.sel ? "sel" : ""} ${t.unread ? "unread" : ""}`} onClick={() => (o.rowView === "search" && (keptScur = t.id), props.onOpen(t.id))} onMouseMove={() => !o.sel && o.hover()}>
+        <div role="option" data-key={t.id} aria-selected={o.sel} className={`ib-row ${o.sel ? "sel" : ""} ${t.unread ? "unread" : ""}`} onClick={() => (o.rowView === "search" && (keptScur = t.id), props.onOpen(t.id))} onMouseMove={() => !o.sel && o.hover()} onMouseEnter={() => isSlackT(t) && prefetchSlack([t], 1)}>
+          <span className="ib-udot" aria-hidden />
           <SrcBadge s={s} small />
           <span className="ib-who">
             <Hi text={who(t)} marks={m} />
@@ -574,14 +786,20 @@ export function InboxList(props: {
               — <Hi text={o.line ?? rowLine(t, last)} marks={m} />
             </span>
           </span>
-          <span className="ib-time">{o.rowView === "snoozed" && t.snoozeUntil ? tr("until {when}", { when: time(t.snoozeUntil, now) }) : time(lastAt(t), now)}</span>
-          <span className="ib-acts">
-            <IconButton tip={t.state === "done" ? tr("Back to Inbox · E") : tr("Archive · E")} label={t.state === "done" ? tr("Back to Inbox") : tr("Archive")} onClick={(e) => (e.stopPropagation(), done(t))}>
-              <I.archive />
-            </IconButton>
-            <IconButton tip={tr("Later: hide until a time · H")} label={tr("Later")} onClick={(e) => (e.stopPropagation(), setSnoozing(t.id))}>
-              <I.clock />
-            </IconButton>
+          {/* The date, or on hover and the selected row the quiet actions: done, remind, its agent. */}
+          <span className="ib-end">
+            <span className="ib-time">{o.rowView === "snoozed" && t.snoozeUntil ? tr("until {when}", { when: time(t.snoozeUntil, now) }) : time(lastAt(t), now)}</span>
+            <span className="ib-acts">
+              <IconButton tip={t.state === "done" ? tr("Back to Inbox · E") : tr("Done: archive · E")} label={t.state === "done" ? tr("Back to Inbox") : tr("Done: archive")} onClick={(e) => (e.stopPropagation(), done(t))}>
+                {t.state === "done" ? <I.unarchive /> : <I.check />}
+              </IconButton>
+              <IconButton tip={tr("Later: hide until a time · H")} label={tr("Later")} onClick={(e) => (e.stopPropagation(), setSnoozing(t.id))}>
+                <I.clock />
+              </IconButton>
+              <IconButton tip={tr("Ask its agent · A")} label={tr("Ask its agent")} onClick={(e) => (e.stopPropagation(), askRow(t))}>
+                <I.message />
+              </IconButton>
+            </span>
           </span>
         </div>
         {snoozing === t.id && <SnoozeDialog t={t} now={now} onPick={(until) => snooze(t, until)} onClear={() => snooze(t, null)} onClose={() => setSnoozing(null)} />}
@@ -606,6 +824,7 @@ export function InboxList(props: {
           onMouseMove={() => !sel && setScur(key)}
           data-tip={outside ? tr("Open in Slack · ↵") : tr("Bring it into the Inbox and open it · ↵")}
         >
+          <span className="ib-udot" aria-hidden />
           <SrcBadge s={s} small />
           <span className="ib-who">
             <Hi text={h.from || tr("Unknown")} marks={marks} />
@@ -621,7 +840,9 @@ export function InboxList(props: {
               </span>
             )}
           </span>
-          <span className="ib-time">{h.at ? time(h.at, now) : ""}</span>
+          <span className="ib-end">
+            <span className="ib-time">{h.at ? time(h.at, now) : ""}</span>
+          </span>
         </div>
       </div>
     );
@@ -701,10 +922,29 @@ export function InboxList(props: {
             spellCheck={false}
           />
           {asking === q && !!q && <Spinner size="sm" label={tr("Searching your mailbox…")} />}
+          {!!q && (
+            <Button size="sm" tip={tr("Keep this search as a tab of the Inbox")} onClick={() => splitFromSearch(q)}>
+              <I.split /> {tr("Make a split")}
+            </Button>
+          )}
           <CloseX label={tr("Close the search")} tip={tr("Close the search · Esc")} onClick={closeSearch} />
         </div>
       )}
-      {view !== "channels" && !searching && sources.length > 1 && (
+      {view === "inbox" && !searching && !!sources.length && (
+        <SplitTabs
+          splits={splits}
+          lists={lists}
+          cur={split.id}
+          onPick={goSplit}
+          editing={editSplits}
+          onEdit={() => setEditSplits(!editSplits)}
+          onSearch={openSearch}
+          only={src ? byId.get(src) : undefined}
+          onAll={() => setSource(null)}
+        />
+      )}
+      {view === "inbox" && !searching && editSplits && <SplitEditor splits={splits} save={saveSplits} onClose={() => setEditSplits(false)} onSearch={openSearch} />}
+      {view !== "channels" && view !== "inbox" && !searching && sources.length > 1 && (
         <div className="ib-filter">
           <Chip on={!src} onClick={() => setSource(null)}>
             {tr("All")}
@@ -729,7 +969,7 @@ export function InboxList(props: {
         <Empty
           page
           icon={view === "inbox" && sources.length ? <I.check /> : view === "snoozed" ? <I.clock /> : <I.tray />}
-          title={view === "inbox" ? (sources.length ? tr("Inbox zero") : tr("No channel yet")) : view === "done" ? tr("Nothing archived yet") : tr("Nothing for later")}
+          title={view === "inbox" ? (sources.length ? (splits.length > 1 ? tr("{split} is empty", { split: splitLabel(split, tr) }) : tr("Inbox zero")) : tr("No channel yet")) : view === "done" ? tr("Nothing archived yet") : tr("Nothing for later")}
         >
           {view !== "inbox" ? "" : sources.length ? tr("New messages come in here by themselves, every 2 minutes.") : tr("Add a channel under Channels and style.")}
         </Empty>
@@ -747,6 +987,7 @@ export function InboxList(props: {
         <span>{tn("{key} open", { key: <kbd>↵</kbd> })}</span>
         <span>{tn("{key} archive", { key: <kbd>E</kbd> })}</span>
         <span>{tn("{key} later", { key: <kbd>H</kbd> })}</span>
+        {view === "inbox" && splits.length > 1 && <span>{tn("{keys} splits", { keys: <><kbd>Tab</kbd><kbd>⇧Tab</kbd></> })}</span>}
         <span>{tn("{key} search", { key: <kbd>/</kbd> })}</span>
         <span>{tn("{key} new mail", { key: <kbd>C</kbd> })}</span>
         <span>{tn("{key} commands", { key: <kbd>⌘K</kbd> })}</span>
@@ -1148,7 +1389,10 @@ export function InboxThreadPane(props: {
   // Mail as it looks (HTML, recipients, attachments), read from Gmail when the thread opens; null until then.
   const [mail, setMail] = useState<Map<string, MailMsg> | null>(null);
   // A Slack conversation as it looks in Slack (SlackBody.tsx), read when it opens.
-  const [slack, setSlack] = useState<SlackView | null>(null);
+  const [slack, setSlack] = useState<SlackView | null>(() => cachedSlack(props.id)?.view ?? null);
+  // The first read of its Slack view is under way: the conversation waits for it (briefly) instead of showing the
+  // plain text first and then jumping to the Slack look.
+  const [slackWait, setSlackWait] = useState(() => !cachedSlack(props.id));
   // Slack's compose: "also send to the channel", and the workspace's people a send turns @Names into mentions with.
   const [broadcast, setBroadcast] = useState(false);
   const slackMembers = useRef<Member[]>([]);
@@ -1168,8 +1412,13 @@ export function InboxThreadPane(props: {
   const list = useMemo(() => {
     const k = readKept<InboxView | "channels">("inbox:view", "inbox");
     const s = readKept<string | null>("inbox:source", null);
-    return viewThreads(data.threads, k === "channels" ? "inbox" : k, now, s && data.sources.some((x) => x.id === s) ? s : null);
-  }, [data.threads, data.sources, now]);
+    const src = s && data.sources.some((x) => x.id === s) ? s : null;
+    if (k !== "inbox" && k !== "channels") return viewThreads(data.threads, k, now, src);
+    // The Inbox: the split picked in the list (inboxsplits.ts).
+    const splits = splitsOf(data.splits, data.sources);
+    const lists = splitLists(data.threads, splits, data.sources, now, src);
+    return lists.get(currentSplit(splits, readKept<string | null>("inbox:split", null), lists).id) ?? [];
+  }, [data.threads, data.sources, data.splits, now]);
   const source = data.sources.find((s) => s.id === (full ?? brief)?.source);
   const slackEmoji = useSlackEmoji(source?.channel === "slack");
 
@@ -1180,7 +1429,8 @@ export function InboxThreadPane(props: {
     setOpened(new Set());
     setUnfold(false);
     setMail(null);
-    setSlack(null);
+    setSlack(cachedSlack(id)?.view ?? null);
+    setSlackWait(!cachedSlack(id));
     setBroadcast(false);
     setLabels(null);
     setLabeling(false);
@@ -1213,20 +1463,45 @@ export function InboxThreadPane(props: {
     (ts: string, name: string, on: boolean) => {
       const me = slack?.me;
       if (!me) return;
-      const apply = (v: boolean) => setSlack((sv) => (sv ? { ...sv, messages: sv.messages?.map((x) => (x.id === ts ? { ...x, reactions: toggleReaction(x.reactions, name, me, v) } : x)) } : sv));
+      const change = (v: boolean) => (sv: SlackView) => ({ ...sv, messages: sv.messages?.map((x) => (x.id === ts ? { ...x, reactions: toggleReaction(x.reactions, name, me, v) } : x)) });
+      const apply = (v: boolean) => (patchSlack(id, change(v)), setSlack((sv) => (sv ? change(v)(sv) : sv)));
       apply(on);
       undoable(on ? tr("Reacted with :{name}: in Slack", { name }) : tr("Took back :{name}: in Slack", { name }), () => api.inboxSlackReact(id, ts, name, on), () => (apply(!on), api.inboxSlackReact(id, ts, name, !on))).catch((e: Error) => (apply(!on), flash(e.message)));
     },
     [slack?.me, id, tr, flash],
   );
+  // The Slack view: the one kept in the page shows at once; read (again) when there is none yet or the conversation
+  // got new messages. The list's brief is enough to start, so it reads while the whole thread loads too.
+  // (Right after J/K `full` is still the conversation before for one render: only this conversation's own counts.)
+  const slackOf = full?.id === id ? full : brief;
+  const slackKey = slackOf ? viewKey(slackOf) : "";
   useEffect(() => {
-    if (!isSlack || !msgCount) return;
+    if (!isSlack || !slackOf) return;
+    const kept = cachedSlack(id);
+    if (kept) setSlack(kept.view);
+    if (kept?.fresh(slackOf)) return setSlackWait(false);
     let live = true;
-    api.inboxSlack(id).then((r) => live && r.ok && setSlack(r), () => {});
+    // Slack slow or away: after a moment the plain conversation shows, the Slack look follows when it comes.
+    const give = window.setTimeout(() => live && setSlackWait(false), SLACK_WAIT_MS);
+    loadSlack(slackOf).then((r) => {
+      if (!live) return;
+      if (r) setSlack(r);
+      setSlackWait(false);
+    });
     return () => {
       live = false;
+      window.clearTimeout(give);
     };
-  }, [id, isSlack, msgCount]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- read again only for another conversation or new messages
+  }, [id, isSlack, slackKey]);
+  // J/K's neighbours read ahead, so the next Slack conversation opens in its Slack look at once.
+  useEffect(() => {
+    const i = list.findIndex((x) => x.id === id);
+    if (i < 0) return;
+    const near = [list[i + 1], list[i - 1]].filter((x) => x && data.sources.some((s) => s.id === x.source && s.channel === "slack" && s.connector));
+    const timer = window.setTimeout(() => prefetchSlack(near, 2), 300);
+    return () => window.clearTimeout(timer);
+  }, [id, list, data.sources]);
   // The agent's reply box focuses itself when its chat opens; in the Inbox the keys belong to the thread first
   // (J/K, E, H, ⌘↵). A click into the agent's box still types there.
   useEffect(() => {
@@ -1431,13 +1706,15 @@ export function InboxThreadPane(props: {
     (a: InboxAct) => {
       if (!t) return;
       if (a === "compose") return void window.dispatchEvent(new Event(INBOX_COMPOSE));
-      if (a.startsWith("view:") || a.startsWith("source:") || a === "search") {
-        // The list's views and channels: back to the list, which takes them.
+      if (a.startsWith("view:") || a.startsWith("source:") || a.startsWith("split") || a === "search") {
+        // The list's views, channels and splits: back to the list, which takes them.
         if (a.startsWith("view:")) writeKept("inbox:view", a.slice(5));
+        if (a.startsWith("split:")) (writeKept("inbox:view", "inbox"), writeKept("inbox:split", a.slice(6)));
+        if (a === "splits:edit") writeKept("inbox:view", "inbox");
         if (a === "source:all") writeKept("inbox:source", null);
         else if (a.startsWith("source:")) (writeKept("inbox:view", "inbox"), writeKept("inbox:source", a.slice(7)));
         props.onBack();
-        if (a === "search") window.setTimeout(() => window.dispatchEvent(new CustomEvent(INBOX_ACT, { detail: "search" })), 0);
+        if (a === "search" || a === "splits:edit") window.setTimeout(() => window.dispatchEvent(new CustomEvent(INBOX_ACT, { detail: a })), 0);
         return;
       }
       if (a === "done") return done();
@@ -1449,6 +1726,7 @@ export function InboxThreadPane(props: {
       if (a === "label" && isMail && labels) return openLabels();
       if (a === "trash" && isMail) return trash();
       if (a === "unread") return markUnread();
+      if (a === "ask") return ask();
       if (a === "read") return void api.inboxEditThread(t.id, { unread: false }).catch((e: Error) => flash(e.message));
       if (a === "open" && t.url) window.open(t.url, "_blank", "noopener");
     },
@@ -1784,6 +2062,19 @@ export function InboxThreadPane(props: {
         )}
         {slack && <SlackPlace view={slack} thread={t.ext.includes(":")} />}
         {!full && <p className="muted ib-known">{tr("Loading the whole conversation…")}</p>}
+        {isSlack && slackWait && !slack ? (
+          <div className="sl-wait" role="status" aria-label={tr("Loading the conversation from Slack…")}>
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="sl-wait-row">
+                <span className="sl-wait-av" />
+                <span className="sl-wait-lines">
+                  <span />
+                  <span />
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : (
         <div className={`ib-stack ${chat ? "flat" : ""}`}>
           {fold.map((f) =>
             f.kind === "open" ? (
@@ -1801,6 +2092,7 @@ export function InboxThreadPane(props: {
             ),
           )}
         </div>
+        )}
         <div className={`ib-draft ${t.draft?.state === "failed" ? "failed" : ""} ${t.draft ? "" : "empty"}`}>
           <div className="ib-draft-head">
             {(t.draft || !isMail) && <span className="ib-tag draft">{t.draft ? (t.draft.by === "person" ? tr("Your draft") : tr("Draft")) : tr("Reply")}</span>}

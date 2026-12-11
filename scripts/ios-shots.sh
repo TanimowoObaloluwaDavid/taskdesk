@@ -419,6 +419,7 @@ if [ "${SHOTS_ONLY:-}" = german ]; then
   shot de-5-settings 8 -demoSettings 1
   shot de-6-behavior 8 -demoSettings 1 -demoBehavior 1
   shot de-7-bot-tiles 10 -demoOpen demo-bot
+  shot de-8-preview-new 10 -demoOpen demo-preview -previewSeenSince 0
   kill %1 2>/dev/null || true; exit 0
 fi
 if [ "${SHOTS_ONLY:-}" = workingchip ]; then
@@ -432,6 +433,7 @@ if [ "${SHOTS_ONLY:-}" = preview ]; then
   shot 81-preview-list 10 -demoOpen demo-preview -demoPreviews 1
   shot 82-preview-page 12 -demoOpen demo-preview -demoPreviews 1 -demoPreviewPage 0
   shot 83-preview-computer 10 -demoOpen demo-preview -demoPreviews 1 -demoPreviewPage 2
+  shot 84-preview-new 10 -demoOpen demo-preview -previewSeenSince 0
   kill %1 2>/dev/null || true; exit 0
 fi
 if [ "${SHOTS_ONLY:-}" = imagerefs ]; then shot 40-image-refs 10 -demoOpen demo-imgref; kill %1 2>/dev/null || true; exit 0; fi
@@ -462,6 +464,8 @@ if full; then shot 48-answered-cards 10 -demoOpen demo-answered; fi
 if full; then shot 49-reply-archive 10 -demoOpen demo-reply; fi
 if full; then shot 2-live-view 16 -demoBrowser https://example.com/; fi
 if full; then shot 4-task-list 8; fi
+# A page the agent opened that was not opened here yet: the Preview button with its dot and the "Open preview" row (#1413).
+if full; then shot 84-preview-new 10 -demoOpen demo-preview -previewSeenSince 0; fi
 # The list while the app cannot reach Taskdesk yet: the note says from when the list on screen is.
 shot 4f-task-list-stale 8 -demoStaleList 1
 # Opening on an old list: shadow rows in its place until the new list is in.

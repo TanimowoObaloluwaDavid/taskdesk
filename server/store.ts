@@ -31,7 +31,9 @@ export type Status = 'working' | 'input' | 'archived';
 // Why a task in "Needs input" waits: a question, finished work, a stop, an error or a plain reply.
 export type Pending = 'ask' | 'done' | 'reply' | 'stopped' | 'error' | 'limit' | null;
 
-export type TaskPreview = { url: string; label: string; at: number };
+/** `path`: the file or folder on the server a file preview shows (`ui` open_artifact `path`), so the phone apps can
+ *  open the preview when the person taps that path as a link (#1413). */
+export type TaskPreview = { url: string; label: string; at: number; path?: string };
 
 export type Task = {
   id: string;
@@ -247,8 +249,9 @@ export type WorkflowJob = { id: string; cron: string; prompt: string; title?: st
  *  crash retry, a restart) go on in it. The person's next message goes to the task's own session with a handover.
  *  `input`: what changes from run to run (the gate's output, cards still open). It is not in the run's first message,
  *  so that message is the same every run and the prompt cache holds its whole start; the agent reads it with the
- *  `run_input` tool. `connectors`: the job's (WorkflowJob.connectors). */
-export type FreshRun = { jobId: string; sessionId: string | null; lastUuid: string | null; model?: string; startedAt: number; input?: string; connectors?: string[] };
+ *  `run_input` tool exactly once (`inputRead`); a repeat gets pointed to the tool for its actual next step.
+ *  `connectors`: the job's (WorkflowJob.connectors). */
+export type FreshRun = { jobId: string; sessionId: string | null; lastUuid: string | null; model?: string; startedAt: number; input?: string; inputRead?: boolean; connectors?: string[] };
 export type Workflow = { jobs: WorkflowJob[] };
 
 export type Link = { label: string; url: string };
@@ -1006,7 +1009,8 @@ export function setMailDelivered(taskId: string, eventId: string, delivered: Mai
 }
 
 /** A page the agent showed in the preview: newest first, one entry per address, at most 8. */
-export function addPreview(list: TaskPreview[] | undefined, url: string, label: string, at = Date.now()): TaskPreview[] {
+export function addPreview(list: TaskPreview[] | undefined, url: string, label: string, at = Date.now(), file?: string): TaskPreview[] {
   const old = (list ?? []).find((p) => p.url === url);
-  return [{ url, label: label || old?.label || '', at }, ...(list ?? []).filter((p) => p.url !== url)].slice(0, 8);
+  const where = file ?? old?.path;
+  return [{ url, label: label || old?.label || '', at, ...(where ? { path: where } : {}) }, ...(list ?? []).filter((p) => p.url !== url)].slice(0, 8);
 }

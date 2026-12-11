@@ -1,5 +1,5 @@
 // Claude accounts, other providers and their models, the default for new tasks.
-import { isAdmin, personHome } from '../authz.ts';
+import { isAdmin, personHome, trackTerminal } from '../authz.ts';
 import { openModel, openState, refreshOpenModels } from '../openmodels.ts';
 import { AUTO_MODEL, AUTO_PROVIDER, isAuto } from '../modelroute.ts';
 import os from 'node:os';
@@ -8,7 +8,7 @@ import { serverAccountsHere } from '../privatelogin.ts';
 import { DEMO, DEMO_CONNECTIONS, DEMO_LOGIN, allowedOrigin, json, readBody, route } from './router.ts';
 import { providerLimitedUntil, resumeLimited, resumeOnServerAccount } from '../runner.ts';
 import { agentSpec } from '../acpagents.ts';
-import { type Provider, type ProviderStatus, KINDS, addProvider, allModels, demoPending, demoSignIn, getProvider, providerCatalog, providerModels, keyCommand, listProviders, providerStatus, removeProvider, updateProvider } from '../providers.ts';
+import { type Provider, type ProviderStatus, KINDS, accountOf as providerAccount, addProvider, allModels, demoPending, demoSignIn, getProvider, providerCatalog, providerModels, keyCommand, listProviders, providerEmail, providerStatus, removeProvider, updateProvider } from '../providers.ts';
 import { forgetProbe, openAgent } from '../acpprobe.ts';
 import {
   reloginNow,
@@ -74,7 +74,8 @@ const addsDefault = (body: Record<string, unknown>) => {
 
 const withLimit = (st: ProviderStatus, person: string | null | undefined): ProviderStatus => {
   const limitedUntil = providerLimitedUntil(person, st.id);
-  return limitedUntil ? { ...st, limitedUntil } : st;
+  const email = st.email ?? providerEmail(getSettings(person).providerEmails?.[st.id]);
+  return { ...st, ...(email ? { email, emailReported: !!st.email } : {}), ...(limitedUntil ? { limitedUntil } : {}) };
 };
 
 /** Multiplayer account routes (people.json): owners, sharing, a person's order, adding an account with setup-token.
@@ -169,6 +170,13 @@ export async function openRouterCallback(ctx: Ctx, req: http.IncomingMessage, re
   }
 }
 
+/** Register the requester before returning the id so their terminal socket can attach. */
+export function openAccountTerminal(ctx: Ctx, options: Parameters<typeof openTerminal>[0]): string {
+  const id = openTerminal(options);
+  trackTerminal(id, ctx.person);
+  return id;
+}
+
 export function register(router: Router) {
   router.add(async (ctx, req, res, url) => {
     const { parts, method } = route(req, url);
@@ -213,13 +221,13 @@ export function register(router: Router) {
     // app, into the person's ~/.local/bin, as scripts/install.sh tells; the desktop app's service has that on its PATH.
     if (parts[1] === 'accounts' && parts[2] === 'install-claude' && method === 'POST') {
       if (DEMO || isServer()) return json(res, 400, { error: 'Claude Code is installed on the server by its admin.' });
-      return json(res, 200, { terminalId: openTerminal({ cwd: os.homedir(), command: CLAUDE_INSTALL }) });
+      return json(res, 200, { terminalId: openAccountTerminal(ctx, { cwd: os.homedir(), command: CLAUDE_INSTALL }) });
     }
     if (parts[1] === 'accounts' && parts[2] === 'login' && method === 'POST') {
       if (DEMO) return json(res, 400, { error: 'Account sign-in is not available in demo mode.' });
       const body = await readBody(req);
       try {
-        return json(res, 200, { terminalId: openTerminal({
+        return json(res, 200, { terminalId: openAccountTerminal(ctx, {
           cwd: os.homedir(),
           command: accountLoginCommand(String(body.email ?? ''), body.method),
           onExit: (code) => { if (code === 0) invalidateClaudeLogin(); },
@@ -291,6 +299,17 @@ export function register(router: Router) {
     if (parts[1] === 'providers' && parts[2] && method === 'POST') {
       const p = listProviders().find((x) => x.id === parts[2]);
       if (!p || p.id === 'claude') return json(res, 404, { error: 'No such provider' });
+      if (parts[3] === 'email' && parts.length === 4) {
+        if (mp() && ctx.actor.kind !== 'person') return json(res, 403, { error: 'Only a signed-in person can set an account email.' });
+        const body = await readBody(req);
+        const email = typeof body.email === 'string' ? body.email.trim() : null;
+        if (email !== '' && !providerEmail(email)) return json(res, 400, { error: 'Enter a valid email address.' });
+        const providerEmails = { ...getSettings(ctx.person).providerEmails };
+        if (email) providerEmails[p.id] = email;
+        else delete providerEmails[p.id];
+        saveSettings({ providerEmails }, ctx.person);
+        return json(res, 200, { ok: true });
+      }
       if (parts[3] === 'authorize' && parts.length === 4 && p.kind === 'openrouter') {
         if (DEMO || ctx.via || (mp() && ctx.actor.kind !== 'person') || (!mp() && !caps.keychain)) {
           return json(res, 403, { error: 'Browser sign-in is unavailable here. Use an OpenRouter API key.' });
@@ -322,7 +341,7 @@ export function register(router: Router) {
       if (demoPending(p.id) && (parts[3] === 'login' || parts[3] === 'key')) {
         demoSignIn(p.id);
         if (parts[3] === 'key') return json(res, 200, await providerStatus(p, ctx.person));
-        return json(res, 200, { terminalId: openTerminal({ cwd: os.homedir(), command: "echo 'Demo: signed in. Nothing was sent anywhere.'" }) });
+        return json(res, 200, { terminalId: openAccountTerminal(ctx, { cwd: os.homedir(), command: "echo 'Demo: signed in. Nothing was sent anywhere.'" }) });
       }
       const st = await providerStatus(p, ctx.person);
       try {
@@ -348,7 +367,7 @@ export function register(router: Router) {
             return json(res, 200, withLimit(await providerStatus(p, ctx.person), ctx.person));
           }
           if (typeof body.value === 'string') return json(res, 501, { error: 'On this server keys go into /etc/taskdesk/env.' });
-          return json(res, 200, { terminalId: openTerminal({ cwd: os.homedir(), command: keyCommand(p.key) }) });
+          return json(res, 200, { terminalId: openAccountTerminal(ctx, { cwd: os.homedir(), command: keyCommand(p.key) }) });
         }
         if (parts[3] === 'login') {
           // `method`: one of the provider's loginMethods (the wizard's pick); without one, the first sign-in command.
@@ -361,7 +380,9 @@ export function register(router: Router) {
           if (p.kind === 'acp' && p.agent) (openAgent(p.agent, ctx.person), forgetProbe(p.agent));
           // Multiplayer: the terminal runs as the person, in their home.
           const who = isMultiplayer() && ctx.person ? getPerson(ctx.person) : undefined;
-          return json(res, 200, { terminalId: openTerminal({ cwd: who ? personHome(who) : os.homedir(), command }) });
+          // Another Codex or Antigravity account (accountOf): the wrapper gives the terminal that account's folder.
+          const account = who ? providerAccount(p) : undefined;
+          return json(res, 200, { terminalId: openAccountTerminal(ctx, { cwd: who ? personHome(who) : os.homedir(), command, ...(account ? { account } : {}) }) });
         }
         if (parts[3] !== undefined) return json(res, 404, { error: 'Not found' });
         if (!editsProviders(ctx)) return json(res, 403, { error: PROVIDERS_ADMIN });

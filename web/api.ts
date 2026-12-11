@@ -239,6 +239,8 @@ export type InboxSearchResult = { q: string; local: string[]; remote: InboxRemot
 export type InboxAuto = AutoDraft & { resolved?: { provider: string; model: string } | null };
 
 export type ProviderStatus = {
+  email?: string;
+  emailReported?: boolean;
   id: string;
   kind: ProviderKind;
   name: string;
@@ -275,7 +277,7 @@ export type ProviderStatus = {
  *  (device), a command the person runs in the app terminal (terminal), or an API key typed into a field (key). */
 export type LoginMethod = { id: string; label: string; kind: 'terminal' | 'key' | 'browser' | 'device'; command?: string; keyName?: string; hint?: string; link?: string; /** The link came from the agent itself (ACP authMethods). */ linkFromAgent?: boolean };
 /** One entry of the add-provider wizard's list (server/providers.ts providerCatalog). */
-export type CatalogEntry = { kind: ProviderKind; agent?: string; label: string; hint: string; vendor?: string; docs?: string; installed?: boolean; install?: string; multi: boolean };
+export type CatalogEntry = { kind: ProviderKind; agent?: string; label: string; hint: string; vendor?: string; docs?: string; installed?: boolean; install?: string; multi: boolean; account?: boolean };
 export type ProviderCatalog = { entries: CatalogEntry[]; admin: boolean; canEdit: boolean; server: boolean; shared: boolean };
 /** The provider signs in with an account of its own (Codex: ChatGPT, Antigravity: Google). Older servers: by kind. */
 export const signsIn = (p: Pick<ProviderStatus, 'kind' | 'signIn'>) => !!p.signIn || p.kind === 'codex' || p.kind === 'antigravity' || p.kind === 'acp';
@@ -362,6 +364,9 @@ async function call<T>(method: string, url: string, body?: unknown, timeoutMs?: 
 }
 
 /** A GET that answers with a list: anything else throws (lists.ts). */
+/** How long a chat's load may take before it counts as failed (#1322). */
+export const EVENTS_TIMEOUT_MS = 20_000;
+
 function list<T>(url: string, what: string): Promise<T[]> {
   return call<unknown>('GET', url).then((v) => asList<T>(v, what));
 }
@@ -572,7 +577,8 @@ const rawApi = {
   deviceSeen: (d: { kind: 'desktop'; id: string; name: string; version: string; build?: number | null; channel?: string | null }) => call<SeenDevice>('POST', '/api/devices/seen', d),
   /** This computer's own update channel (Mac mode; a server uses setServerUpdate). */
   setUpdateChannel: (channel: UpdateChannel) => call<VersionInfo & { mode: 'mac'; channel: UpdateChannel }>('POST', '/api/update-channel', { channel }),
-  events: (id: string) => list<ChatEvent>(`/api/tasks/${id}/events`, 'chat events'),
+  // A chat that hangs (a dead connection after sleep or a network change) must end, so the next load can run (#1322).
+  events: (id: string) => call<unknown>('GET', `/api/tasks/${id}/events`, undefined, EVENTS_TIMEOUT_MS).then((v) => asList<ChatEvent>(v, 'chat events')),
   retroEpisodes: (since: string) => call<{ metrics: Record<string, unknown>; episodes: Record<string, unknown>[] }>('GET', `/api/retro/episodes?since=${encodeURIComponent(since)}`),
   info: (id: string) => call<GitInfo>('GET', `/api/tasks/${id}/info`),
   // The side pane (SidePane.tsx): the task folder's files and git changes, read and saved as the task's owner.
@@ -607,6 +613,7 @@ const rawApi = {
   addProvider: (body: { kind: ProviderKind; name?: string; baseUrl?: string; key?: string; keyless?: boolean; models?: string[]; agent?: string }) => call<ProviderStatus>('POST', '/api/providers', body),
   updateProvider: (id: string, body: { name?: string; baseUrl?: string; key?: string; keyless?: boolean; models?: string[]; loop?: boolean }) => call<ProviderStatus>('POST', `/api/providers/${id}`, body),
   removeProvider: (id: string) => call('POST', `/api/providers/${id}/delete`, {}),
+  providerEmail: (id: string, email: string) => call('POST', `/api/providers/${id}/email`, { email }),
   providerKey: (id: string) => call<{ terminalId: string }>('POST', `/api/providers/${id}/key`, {}),
   /** Shared server: my own key for this provider (kept in the token store, never sent back). */
   setProviderKey: (id: string, value: string) => call<ProviderStatus>('POST', `/api/providers/${id}/key`, { value }),
@@ -702,8 +709,9 @@ const rawApi = {
   editCardTodo: (id: string, index: number, fields: Omit<TodoFields, 'notes' | 'taskId' | 'done'>) => call<{ ok: boolean }>('POST', `/api/tasks/${id}/todo`, { index, ...fields }),
   /** The to-do list: own to-dos (with due date, reminders, group) and the groups. */
   // The Inbox (server/inbox.ts, docs/inbox.md): the person's page and the conversations' sessions use the same calls.
-  inbox: () => call<{ sources: InboxSource[]; threads: (InboxThread & { count: number })[]; auto?: InboxAuto; rules?: string }>('GET', '/api/inbox'),
+  inbox: () => call<{ sources: InboxSource[]; threads: (InboxThread & { count: number })[]; auto?: InboxAuto; rules?: string; splits?: import('./inboxsplits.ts').InboxSplit[] | null }>('GET', '/api/inbox'),
   inboxSetRules: (rules: string) => call<{ rules: string }>('POST', '/api/inbox/rules', { rules }),
+  inboxSetSplits: (splits: import('./inboxsplits.ts').InboxSplit[] | null) => call<{ splits: import('./inboxsplits.ts').InboxSplit[] | null }>('POST', '/api/inbox/splits', { splits }),
   inboxSetAuto: (fields: { on?: boolean; provider?: string; model?: string }) => call<InboxAuto>('POST', '/api/inbox/auto', fields),
   inboxResearch: (threadId: string) => call<{ task: string | null }>('POST', `/api/inbox/threads/${threadId}/research`),
   inboxSession: (threadId: string) => call<{ task: string }>('POST', `/api/inbox/threads/${threadId}/session`),

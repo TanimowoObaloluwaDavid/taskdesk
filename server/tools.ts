@@ -92,7 +92,7 @@ export const resolveSelfPath = (apiPath: string, taskId: string) =>
 export { isOneDateCron } from './addjob.ts';
 
 /** How an agent writes the time of a "remind" step or option (remindAtOf in web/when.ts). */
-const AT_HELP = `Relative to the click ("+2h", "+30m", "+3d", "+1w"), an ISO 8601 time with offset ("2026-11-24T09:00:00+01:00"), or words such as "tomorrow 9:00", "mon 9am", "fri 14:00", which mean that wall-clock time where the person is (their app's time zone; the server's, ${Intl.DateTimeFormat().resolvedOptions().timeZone}, only when the app sends none).`;
+const AT_HELP = `Relative to the click ("+2h", "+30m"; whole days and weeks, "+3d", "+1w", land at 9:00 that day), an ISO 8601 time with offset ("2026-11-24T09:00:00+01:00"), or words such as "tomorrow 9:00", "mon 9am", "fri 14:00", which mean that wall-clock time where the person is (their app's time zone; the server's, ${Intl.DateTimeFormat().resolvedOptions().timeZone}, only when the app sends none).`;
 const mediaSchema = z
   .array(z.string())
   .optional()
@@ -594,10 +594,17 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
         return text('Workflow stopped. No more scheduled runs.');
       },
     ),
-    def('run_input', `In a fresh scheduled run: this run's input (the gate's output, cards still open for ${n}). Call it first in every scheduled run.`, {}, async () => {
+    def('run_input', `In a fresh scheduled run: this run's input (the gate's output, cards still open for ${n}). Call it exactly once, as the first tool call of the run; never again in that run.`, {}, async () => {
       const t = getTask(taskId);
       const fr = t?.freshRun;
       if (!fr) return text('No scheduled run in progress.');
+      if (fr.inputRead) {
+        return text(
+          '`run_input` was already read for this scheduled run. It is only the first step, never the next action or a completion report. Continue with the tool for the actual task: `api` for a Taskdesk API call, `report_done` with a summary when finished, or `ask_user` when the person must decide. Do not call `run_input` again in this run.',
+          true,
+        );
+      }
+      updateTask(taskId, { freshRun: { ...fr, inputRead: true } });
       const input = fr.input?.trim() || 'Nothing: no gate output and no open cards for this run.';
       // A Bot starts each wake-up from its work list (worklist.ts), read live.
       return text(t?.bot ? `${input}\n\n${workText(t.work)}` : input);
@@ -786,7 +793,10 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
         // Kept on the task (also the person's own other tasks), so a closed preview opens again from the details panel.
         const target = getTask(args.taskId ?? taskId);
         const file = args.action === 'open_artifact' ? fileTarget(args.url, args.path) : undefined;
+        // The file's absolute path, kept with the preview: a tap on that path in the phone's chat opens it (#1413).
+        let filePath: string | undefined;
         if (file) {
+          filePath = sourcePath(file, getTask(taskId)?.cwd);
           // A file of the agent's: Taskdesk serves it (preview.ts), at an address of its own origin.
           try {
             args.url = await filePreviewUrl(taskId, file);
@@ -797,7 +807,7 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
         }
         // Taskdesk's own Settings (`#/settings/<section>`) opens beside the chat: no preview to keep, no page card.
         const ownSettings = args.action === 'open_artifact' && !!args.url?.startsWith('#/settings');
-        if (args.action === 'open_artifact' && args.url && !ownSettings && target && (!multi || target.owner === owner)) updateTask(target.id, { previews: addPreview(target.previews, args.url, args.label ?? '') });
+        if (args.action === 'open_artifact' && args.url && !ownSettings && target && (!multi || target.owner === owner)) updateTask(target.id, { previews: addPreview(target.previews, args.url, args.label ?? '', Date.now(), filePath) });
         // A page card in the chat (C3, like Claude's): which page the agent opened and where, with Open. Older apps
         // show it as an activity row with the same text.
         if ((args.action === 'open_artifact' || args.action === 'open_browser') && args.url && !ownSettings && target && (!multi || target.owner === owner)) pageRow(target.id, args.url, args.label ?? '', args.action === 'open_browser' ? 'browser' : 'preview');
@@ -840,6 +850,18 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
 }
 
 /** The chat's page row for a page the agent opened; the same page again right after it adds nothing. */
+/** An open_artifact file as an absolute path: `file://` taken off (and decoded), a relative path from the task's folder. */
+export function sourcePath(file: string, cwd?: string): string {
+  let p = file;
+  if (p.startsWith('file://')) {
+    p = p.slice('file://'.length).replace(/^localhost(?=\/)/, '');
+    try {
+      p = decodeURIComponent(p);
+    } catch {}
+  }
+  return path.isAbsolute(p) || !cwd ? p : path.resolve(cwd, p);
+}
+
 export function pageRow(taskId: string, url: string, label: string, where: 'preview' | 'browser') {
   let host = url;
   try {

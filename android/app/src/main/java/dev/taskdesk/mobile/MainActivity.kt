@@ -103,6 +103,8 @@ class MainActivity : ComponentActivity() {
                 val segment by store.segment.collectAsState()
                 val open by store.openTask.collectAsState()
                 val events by store.events.collectAsState()
+                val chatLoaded by store.chatLoaded.collectAsState()
+                val chatLoadError by store.chatLoadError.collectAsState()
                 val sending by store.sending.collectAsState()
                 val toast by store.toast.collectAsState()
                 val folders by store.folders.collectAsState()
@@ -234,17 +236,21 @@ class MainActivity : ComponentActivity() {
                     onShortcut = { k -> onKey(k) }
                     onDispose { onShortcut = null }
                 }
-                val taskList: @Composable () -> Unit = {
+                // The task list; with a `pick` it is "Share to…" (a row or Bot takes the share, New task on top).
+                val taskListFor: @Composable (dev.taskdesk.mobile.ui.ListPick?) -> Unit = { pick ->
                     TaskListScreen(
-                        tasks, loaded, error, segment, store::setSegment, onOpen = { id -> newTask = false; store.open(id) },
-                        onNew = { store.loadNewTask(); newTask = true },
+                        tasks, loaded, error, segment, store::setSegment,
+                        onOpen = { id -> newTask = false; if (pick != null) store.shareInto(id) else store.open(id) },
+                        onNew = { if (pick != null) store.shareToNew() else { store.loadNewTask(); newTask = true } },
                         workingChip = me?.workingChip == true, offline = offline, bots = bots,
                         viewer = Viewer.of(me), who = who, onWho = store::setWho, people = people,
                         hidden = hiddenRows, updating = updating, refreshing = refreshing,
                         onRefresh = store::pullRefresh, onRowAction = store::listAction, onPin = store::setPin, onSeen = store::markSeen,
                         archiveMore = archiveMore, onArchiveMore = store::loadArchive,
+                        pick = pick,
                     )
                 }
+                val taskList: @Composable () -> Unit = { taskListFor(null) }
                 val media = remember(pairing) { MediaLoader(pairing?.let { Api(it) }, cacheDir) }
                 val voiceOn = me?.micShown != false
                 val names = providers.associate { it.id to it.name.ifBlank { it.id } }
@@ -259,7 +265,8 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     // A preview beside the chat takes the list's place (the iPhone's browser beside the chat does the same).
-                    showList = tab == Store.Tab.TASKS && !(listHidden && (open != null || newTask)) && !(split != null && preview != null && open != null),
+                    // "Share to…" is the list itself: on a wide window it takes the whole width, not a second list beside it.
+                    showList = tab == Store.Tab.TASKS && !(sharePick != null && pairing != null) && !(listHidden && (open != null || newTask)) && !(split != null && preview != null && open != null),
                     list = { CompositionLocalProvider(dev.taskdesk.mobile.ui.LocalOpenTask provides open) { taskList() } },
                 ) {
                     when {
@@ -314,15 +321,11 @@ class MainActivity : ComponentActivity() {
                             else if (sub == "connectors") dev.taskdesk.mobile.ui.ConnectorsScreen(Api(pairing!!), loginReturn, offline, onBroken = { store.brokenLogins.value = it }) { subpage.value = null }
                             else dev.taskdesk.mobile.ui.ProtectedScreen(store.vault) { subpage.value = null }
                         }
-                        // "Share to…": what another app shared, for New task or one of my tasks (like WhatsApp's chat picker).
+                        // "Share to…": what another app shared, for New task or any session I may write into (like
+                        // WhatsApp's chat picker): the task list with its views, the Bots and Mine or Everyone.
                         sharePick != null && pairing != null -> {
                             BackHandler { store.sharePick.value = null }
-                            dev.taskdesk.mobile.ui.SharePickerScreen(
-                                sharePick!!, tasks, Viewer.of(me),
-                                onNewTask = { store.shareToNew() },
-                                onInto = { tid -> newTask = false; store.shareInto(tid) },
-                                onCancel = { store.sharePick.value = null },
-                            )
+                            taskListFor(dev.taskdesk.mobile.ui.sharePick(sharePick!!) { store.sharePick.value = null })
                         }
                         // On a wide window the new task and the chat take the right column, beside the list (Tasks only).
                         newTask && (!frame || tab == Store.Tab.TASKS) -> {
@@ -343,6 +346,9 @@ class MainActivity : ComponentActivity() {
                             val chat: @Composable () -> Unit = {
                                 ChatScreen(
                                     tasks.firstOrNull { it.id == id }, events, sending, error,
+                                    chatLoaded = chatLoaded,
+                                    loadError = chatLoadError,
+                                    onRetryLoad = store::reloadChat,
                                     sharedIn = sharedInto?.takeIf { it.first == id }?.second,
                                     onSharedTaken = { store.sharedInto.value = null },
                                     cards = cardActions(id) { u -> liveUrl = u.orEmpty() },
@@ -580,10 +586,13 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, if (ok) tr("Connected.") else tr("Not a connection link of a Taskdesk on your tailnet."), Toast.LENGTH_LONG).show()
         }
         // A Taskdesk network join code (Settings › Taskdesk network › Add a phone): the pairing screen shows the progress.
+        // Show the error in the pairing screen (or in-app ToastBar when already paired) instead of a system Toast,
+        // which Android truncates after two lines (#1358).
         if (data != null && data.startsWith("taskdesk://join")) {
             if (!store.pair(data)) {
-                val msg = if (Pairing.isComputerJoin(data)) Pairing.computerCodeHint() else tr("Not a Taskdesk network join code.")
-                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                val msg = Pairing.joinLinkError(data)
+                if (store.pairing.value == null) store.joinError.value = msg
+                else store.toast.value = Store.Toast(msg)
             }
         }
         // A connector's sign-in page is done (server googlesignin.ts / oauthcallback: taskdesk://logins?connectorLogin=…&ok=1

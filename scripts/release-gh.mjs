@@ -6,7 +6,8 @@
 import { execFileSync } from 'node:child_process'
 import {
   betaVersion, buildTags, ciState, compareVersions, hoursSince, isGreen, newestBeta, newestStable, nextBetaNumber,
-  desktopProblem, marketingVersionOf, notesFromCommits, versionGap, versionLabel, parseVersion, pickBuild, nightlyCi, pickNightly, pickStableBeta, releaseTags, retagAfterStable, unreleasedEntries,
+  mobilePlatforms, releasePlatformChoice, phoneBuildsFromNotes,
+  desktopProblem, marketingVersionOf, notesFromCommits, thanksLines, versionGap, versionLabel, parseVersion, pickBuild, nightlyCi, pickNightly, pickStableBeta, releaseTags, retagAfterStable, unreleasedEntries,
 } from './release-lib.mjs'
 
 export const REPO = process.env.GITHUB_REPOSITORY || 'taskdeskdev/taskdesk'
@@ -62,7 +63,7 @@ export const branchCommits = (n = 60) =>
 /** The commits in `head` that are not in `base`, oldest first ({ sha, subject }). Without base: none. */
 export function commitsBetween(base, head) {
   if (!base || base === head) return []
-  return gh(`repos/${REPO}/compare/${base}...${head}?per_page=100`, { paginate: true, jq: '.commits[] | {sha, subject: (.commit.message | split("\n")[0])}' }) ?? []
+  return gh(`repos/${REPO}/compare/${base}...${head}?per_page=100`, { paginate: true, jq: '.commits[] | {sha, login: (.author.login // ""), subject: (.commit.message | split("\n")[0])}' }) ?? []
 }
 
 const checkRuns = (sha) => gh(`repos/${REPO}/commits/${sha}/check-runs?per_page=100`, { jq: '.check_runs[] | {name, status, conclusion, started_at}' }) ?? []
@@ -99,10 +100,10 @@ function checkDesktop(builds, sha, older, stable = false) {
 }
 
 /** The builds on a commit: the newest iPhone, Android and desktop build whose tag is on or before it. */
-export async function buildsOn(sha, tags) {
+export async function buildsOn(sha, tags, phones = ['ios', 'android'], expected = null) {
   const { ios, android, desktop } = buildTags(tags)
-  const i = await pickBuild(ios, (s) => contains(s, sha))
-  const a = await pickBuild(android, (s) => contains(s, sha))
+  const i = phones.includes('ios') ? await pickBuild(ios.filter((b) => !expected || b.build === expected.ios?.build), (s) => contains(s, sha)) : null
+  const a = phones.includes('android') ? await pickBuild(android.filter((b) => !expected || b.versionCode === expected.android?.versionCode), (s) => contains(s, sha)) : null
   const d = await pickBuild(desktop, (s) => contains(s, sha))
   return {
     ios: i ? { build: i.build, version: iosVersionAt(i.sha), tag: i.name, sha: i.sha } : null,
@@ -174,19 +175,6 @@ export function versionBumpState(tags) {
   return { version, stable: stable?.tag ?? null, reason, pr }
 }
 
-/** Throws when an Android build of a plan has no known version: its notes must name it (buildsLine), never "?". */
-function checkAndroid(builds) {
-  if (builds.android && !parseVersion(builds.android.versionName ?? '')) throw new Error(`The Android build ${builds.android.tag} has no known version: package.json at its commit ${builds.android.sha.slice(0, 8)} could not be read.`)
-}
-
-/** Warnings for phone builds of a plan whose version is not the release's (an older build: its version shows). */
-function phoneVersionWarnings(builds, version) {
-  const out = []
-  if (builds.ios?.version && builds.ios.version !== version) out.push(`The iPhone build ${builds.ios.build} (${builds.ios.tag}) is version ${builds.ios.version}, not ${version}: it was made before the version changed.`)
-  if (builds.android?.versionName && builds.android.versionName !== version) out.push(`The Android build ${builds.android.versionCode} (${builds.android.tag}) is version ${builds.android.versionName}, not ${version}: it was made before the version changed.`)
-  return out
-}
-
 /** Open issues with a label (pull requests left out): { number, title, url, createdAt }. */
 export const openIssues = (label) => gh(`repos/${REPO}/issues?labels=${label}&state=open&per_page=100`, { paginate: true, jq: '.[] | select(.pull_request == null) | {number, title, url: .html_url, createdAt: .created_at}' }) ?? []
 
@@ -208,10 +196,9 @@ export const filesBetween = (base, head) => base ? (gh(`repos/${REPO}/compare/${
 
 /**
  * The nightly beta (promote.yml on schedule): the plan of planBeta for the commit pickNightly chooses, or
- * { to: 'beta', skip: <reason>, ios } when nothing qualifies tonight; `ios` is then the current beta's iPhone build, so
- * the iPhone job submits it to Apple's review again when an earlier night found another build in review.
- * `releaseToken`: whether the workflow has RELEASE_TOKEN (without it GitHub refuses a tag on a commit whose workflow
- * files differ from master's).
+ * a plan with `skip` when nothing qualifies. Nightly runs never submit a phone build.
+ * `releaseToken`: whether the workflow has a release token, the release app or RELEASE_TOKEN (without one GitHub refuses
+ * a tag on a commit whose workflow files differ from master's; docs/RELEASING.md, "Release token").
  */
 export async function planNightly({ releaseToken = true } = {}) {
   const tags = allTags()
@@ -219,10 +206,7 @@ export async function planNightly({ releaseToken = true } = {}) {
   const last = newestBeta(names)
   const lastSha = last ? tags.find((t) => t.name === last.tag).sha : newestStableSha(tags, names)
   const head = commitOf(BRANCH)
-  // A night without a beta submits the current beta's iPhone build to Apple's review again (Apple reviews one build at a
-  // time); never the stable's build when there is no beta tag at all.
-  const betaSha = last ? lastSha : null
-  const skip = async (reason) => ({ to: 'beta', skip: reason, since: last?.tag ?? null, ios: betaSha ? (await buildsOn(betaSha, tags)).ios : null })
+  const skip = (reason) => ({ to: 'beta', skip: reason, since: last?.tag ?? null })
   const commits = []
   for (const c of branchCommits(100)) {
     if (c.sha === lastSha) break
@@ -236,9 +220,9 @@ export async function planNightly({ releaseToken = true } = {}) {
     regressions,
     filesSince: (sha) => filesBetween(lastSha, sha),
     lastBetaHours: last ? hoursSince(releaseDate(last.tag, lastSha)) : null,
-    // Without RELEASE_TOKEN GitHub refuses a tag on a commit whose workflow files differ from master's.
+    // Without a release token GitHub refuses a tag on a commit whose workflow files differ from master's.
     tagOk: (sha) => releaseToken || !(gh(`repos/${REPO}/compare/${sha}...${head.sha}`, { jq: '.files[]?.filename | tojson' }) ?? []).some((f) => f.startsWith('.github/workflows/'))
-      || `${sha.slice(0, 8)} has other workflow files than ${BRANCH}, and without the secret RELEASE_TOKEN GitHub refuses its tag`,
+      || `${sha.slice(0, 8)} has other workflow files than ${BRANCH}, and without a release token (the release app or the secret RELEASE_TOKEN) GitHub refuses its tag`,
   })
   if (r.skip) return skip(r.skip)
   let p
@@ -254,11 +238,30 @@ export async function planNightly({ releaseToken = true } = {}) {
   return { ...p, nightly: true }
 }
 
+export function releaseNotes(tag) {
+  if (!tag) return ''
+  return gh(`repos/${REPO}/releases/tags/${encodeURIComponent(tag)}`)?.body ?? ''
+}
+
+function channelPhones(builds, previousNotes) {
+  const previous = phoneBuildsFromNotes(previousNotes)
+  return { ios: builds.ios ?? previous.ios, android: builds.android ?? previous.android }
+}
+
+function checkPhoneSelection(builds, phones, version) {
+  for (const phone of phones) {
+    const build = builds[phone]
+    const actual = phone === 'ios' ? build?.version : build?.versionName
+    if (actual !== version) throw new Error(`The selected ${phone} needs a build of ${version} on this beta (found ${actual ?? 'none'}).`)
+  }
+}
+
 /** The plan of a beta promotion (promote.yml): commit, tag, notes and the builds that go to the beta. */
-export async function planBeta({ commit, olderDesktop = false } = {}) {
+export async function planBeta({ commit, olderDesktop = false, platforms = 'server,desktop' } = {}) {
   const tags = allTags()
   const names = tags.map((t) => t.name)
   const warnings = []
+  const phones = mobilePlatforms(platforms)
   let target
   if (commit) {
     target = commitOf(commit)
@@ -270,11 +273,14 @@ export async function planBeta({ commit, olderDesktop = false } = {}) {
   } else {
     target = findCandidate(tags, { desktopOnly: true })
     if (!target) throw new Error(`No commit with green checks and a complete desktop build among the newest on ${BRANCH}.`)
-    if (target.olderPhones) warnings.push(`Newer phone builds than this commit: ${target.olderPhones.join(', ')}; they go on the next beta.`)
+    if (phones.length && target.olderPhones) warnings.push(`Newer edge phone builds exist: ${target.olderPhones.join(', ')}.`)
   }
   const last = newestBeta(names)
   const lastSha = last ? tags.find((t) => t.name === last.tag).sha : null
-  if (lastSha === target.sha) throw new Error(`${target.sha.slice(0, 8)} is already the beta ${last.tag}.`)
+  const previousNotes = releaseNotes(last?.tag)
+  if (lastSha === target.sha && (!phones.length || releasePlatformChoice(previousNotes) === platforms)) {
+    throw new Error(`${target.sha.slice(0, 8)} is already the beta ${last.tag} with this platform selection.`)
+  }
   if (lastSha && !contains(lastSha, target.sha)) throw new Error(`${target.sha.slice(0, 8)} is older than the last beta ${last.tag}.`)
   // The beta's version is package.json's at its commit, the version all of its builds show; refused while it is
   // already a stable release (the version bump is not merged yet).
@@ -289,17 +295,13 @@ export async function planBeta({ commit, olderDesktop = false } = {}) {
   }
   const tag = `v${version}-beta.${nextBetaNumber(names, version)}`
   const commits = commitsBetween(lastSha ?? newestStableSha(tags, names), target.sha)
-  const builds = await buildsOn(target.sha, tags)
-  checkAndroid(builds)
-  warnings.push(...phoneVersionWarnings(builds, version))
-  if (!builds.ios) warnings.push('No iPhone build (ios-b* tag) on or before this commit: the iPhone step skips.')
-  if (!builds.android) warnings.push('No Android build (android-b* tag) on or before this commit: the Android step skips.')
-  if (!builds.desktop) warnings.push('No desktop build (desktop-v* tag) on or before this commit: the desktop step skips.')
+  const builds = await buildsOn(target.sha, tags, phones)
+  checkPhoneSelection(builds, phones, version)
   checkDesktop(builds, target.sha, olderDesktop)
   if (builds.desktop && builds.desktop.sha !== target.sha) warnings.push(`older_desktop: the desktop build ${builds.desktop.tag} is from ${builds.desktop.sha.slice(0, 8)}, before this commit.`)
   return {
-    to: 'beta', sha: target.sha, subject: target.subject, date: target.date, ci: target.ci, version, tag, prerelease: true,
-    since: last?.tag ?? newestStable(names)?.tag ?? null, commits, notes: notesFromCommits(commits.map((c) => c.subject)), ...builds, warnings,
+    to: 'beta', platforms, channelPhones: channelPhones(builds, previousNotes), sha: target.sha, subject: target.subject, date: target.date, ci: target.ci, version, tag, prerelease: true,
+    since: last?.tag ?? newestStable(names)?.tag ?? null, commits, notes: `${notesFromCommits(commits.map((c) => c.subject))}\n\n${thanksLines(commits.map((c) => c.login))}`, ...builds, warnings,
   }
 }
 
@@ -344,45 +346,44 @@ export async function planStable({ commit, olderDesktop = false } = {}) {
   const warnings = []
   const age = hoursSince(releaseDate(beta.tag, sha))
   if (age !== null && age < 72) warnings.push(`The beta ${beta.tag} is only ${age} h old (the rule is at least 3 days, unless it is a hotfix).`)
-  const builds = await buildsOn(sha, tags)
+  const betaNotes = releaseNotes(beta.tag)
+  const platforms = releasePlatformChoice(betaNotes)
+  const phones = mobilePlatforms(platforms)
+  const builds = await buildsOn(sha, tags, phones, phoneBuildsFromNotes(betaNotes))
   checkDesktop(builds, sha, olderDesktop, true)
-  checkAndroid(builds)
-  // The App Store version must be the iPhone build's own version (appstore-release.mjs refuses another one): caught
-  // here, before any tag is made, not in the iPhone job after the release.
-  if (builds.ios && builds.ios.version !== beta.version) throw new Error(`The iPhone build ${builds.ios.build} (${builds.ios.tag}) on ${beta.tag} is version ${builds.ios.version ?? 'unknown'}, not ${beta.version}: the App Store takes only a build of ${beta.version}. Promote a beta whose commit has an iPhone build of ${beta.version} (the version bump starts one), or wait for testflight.yml on this commit.`)
-  warnings.push(...phoneVersionWarnings({ android: builds.android }, beta.version))
+  checkPhoneSelection(builds, phones, beta.version)
   // Newer betas of the same version would sort below the stable: tag the newest beta again as the next minor's first
   // beta, only when its commit carries that version (retagAfterStable).
   const betasWithSha = releaseTags(names).filter((t) => t.beta !== null).map((t) => ({ ...t, sha: tags.find((x) => x.name === t.tag).sha }))
   const re = retagAfterStable({ betas: betasWithSha, version: beta.version, sha, names, versionAt: pkgVersionAt })
   if (re?.blocked) warnings.push(`Newer betas than ${beta.tag} exist: ${re.blocked}`)
-  const retag = re && !re.blocked ? { ...re, ...(await buildsOn(re.sha, tags)) } : null
-  if (retag) checkAndroid(retag)
+  const retag = re && !re.blocked ? { ...re, ...(await buildsOn(re.sha, tags, [])), channelPhones: phoneBuildsFromNotes(releaseNotes(re.from)), platforms: 'server,desktop' } : null
   if (retag) warnings.push(`Newer betas than ${beta.tag} exist: right after ${tag}, ${retag.from}'s commit ${retag.sha.slice(0, 8)} is tagged again as ${retag.tag}, so beta installs keep the newest code.`)
   if (builds.desktop && builds.desktop.sha !== sha) warnings.push(`older_desktop: the desktop build ${builds.desktop.tag} is from ${builds.desktop.sha.slice(0, 8)}, before this commit.`)
   return {
-    to: 'stable', sha, subject: c?.subject, date: c?.date, version: beta.version, tag, prerelease: false, beta: beta.tag, retag,
+    to: 'stable', platforms, channelPhones: channelPhones(builds, releaseNotes(stable?.tag)), sha, subject: c?.subject, date: c?.date, version: beta.version, tag, prerelease: false, beta: beta.tag, retag,
     since: stable?.tag ?? null, commits, changelog: entries,
-    notes: entries.length ? entries.join('\n') : notesFromCommits(commits.map((x) => x.subject)), ...builds, warnings,
+    notes: `${entries.length ? entries.join('\n') : notesFromCommits(commits.map((x) => x.subject))}\n\n${thanksLines(commits.map((x) => x.login))}`, ...builds, warnings,
   }
 }
 
 /** Plan as text for the job summary and the log. */
 export function planText(p, dryRun) {
   if (p.skip) {
-    return [`No beta tonight: ${p.skip}.`, p.since ? `The beta stays ${p.since}.` : '',
-      p.ios ? `iPhone: build ${p.ios.build} of that beta goes to Apple's beta review again, in case an earlier night found another build in review${dryRun ? ' (not in a dry run)' : ''}.` : ''].filter(Boolean).join('\n')
+    return [`No beta tonight: ${p.skip}.`, p.since ? `The beta stays ${p.since}.` : ''].filter(Boolean).join('\n')
   }
   const out = [`${dryRun ? 'Dry run: nothing changes.' : 'Promotion'}${p.nightly ? ' (nightly)' : ''} to ${p.to}: ${p.tag} on ${p.sha.slice(0, 8)} "${p.subject ?? ''}"${p.ci ? ` (checks: ${p.ci})` : ''}`]
   if (p.beta) out.push(`From the beta ${p.beta}.`)
   out.push(`Service installs on the ${p.to} channel: tag ${p.tag}${p.prerelease ? ' (GitHub pre-release)' : ' (GitHub release, Latest)'}.`)
+  out.push(`Platforms: ${p.platforms}`)
   out.push(p.ios ? `iPhone: build ${p.ios.build} (${p.ios.tag}) → ${p.to === 'beta' ? 'TestFlight group "Public Beta" + beta review' : 'the App Store (skipped while the app is not on the App Store yet)'}`
-    : 'iPhone: no build on this commit, skipped.')
+    : 'iPhone: channel stays on its current build.')
   out.push(p.android ? `Android: ${versionLabel(p.android.versionName, p.android.versionCode)} (${p.android.tag}) → Play track ${p.to === 'beta' ? 'beta (open testing)' : 'production'}`
-    : 'Android: no build on this commit, skipped.')
+    : 'Android: channel stays on its current build.')
   out.push(p.desktop ? `Desktop app: ${p.desktop.tag} → the ${p.to} channel (desktop-${p.to})${p.to === 'stable' ? ', the download links and the apt/dnf repositories' : ''}`
     : 'Desktop app: no build on this commit, skipped.')
-  if (p.to === 'stable') out.push('Check first (not visible to GitHub): the iPhone build passed Apple\'s beta review for "Public Beta" and the Android build is live on open testing.')
+  if (p.to === 'stable' && p.ios) out.push('Check first: the selected iPhone build passed Public Beta review.')
+  if (p.to === 'stable' && p.android) out.push('Check first: the selected Android build is live on open testing.')
   if (p.to === 'stable') out.push(`Then a branch with CHANGELOG "Unreleased" → "${p.version}" and package.json, ios/project.yml and android/VERSION → the next minor version, for a pull request. Merge it right after the release with queue:hotfix: until then no beta can be made, and once Apple approves ${p.version} it refuses iPhone uploads of ${p.version}.`)
   for (const w of p.warnings ?? []) out.push(`Warning: ${w}`)
   out.push('', `Notes (${p.commits.length} commit(s) since ${p.since ?? 'the start'}):`, p.notes)

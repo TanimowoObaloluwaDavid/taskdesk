@@ -219,6 +219,43 @@ export function setPackageVersion(text, version) {
   return text.replace(/"version":\s*"[^"]*"/, `"version": "${version}"`)
 }
 
+const PLATFORM_CHOICES = {
+  'server,desktop': [],
+  ios: ['ios'],
+  android: ['android'],
+  all: ['ios', 'android'],
+}
+
+export function mobilePlatforms(choice = 'server,desktop') {
+  if (!Object.hasOwn(PLATFORM_CHOICES, choice)) throw new Error(`Unknown platform selection: ${choice}.`)
+  return PLATFORM_CHOICES[choice]
+}
+
+/** Older releases have build notes but no record of an explicit mobile opt-in. */
+export function platformLine(choice) {
+  return `Platforms: ${['server', 'desktop', ...mobilePlatforms(choice)].join(',')}`
+}
+
+export function releasePlatformChoice(notes = '') {
+  const line = [...notes.matchAll(/^Platforms: [^\r\n]+\r?$/gm)].at(-1)?.[0].trim()
+  return Object.keys(PLATFORM_CHOICES).find((choice) => platformLine(choice) === line) ?? 'server,desktop'
+}
+
+export function phoneBuildsFromNotes(notes = '') {
+  const match = [...notes.matchAll(/iPhone build: (\d+|-)\. Android: (?:(\d+\.\d+\.\d+) \((\d+)\)|-)\./g)].at(-1)
+  if (!match) return {}
+  const [, ios, androidVersion, androidCode] = match
+  const build = Number(ios)
+  return {
+    ios: build ? { build } : null,
+    android: androidCode ? { versionName: androidVersion, versionCode: Number(androidCode) } : null,
+  }
+}
+
+export function releaseBuildLine(plan) {
+  return buildsLine({ ...(plan.channelPhones ?? plan), desktop: plan.desktop })
+}
+
 /**
  * The line at the end of a release's notes that names its phone and desktop builds. server/track.ts reads the phone
  * builds back out of it on every server, also on servers older than this code, whose rule is
@@ -233,6 +270,13 @@ export function buildsLine(b) {
 
 /** Release notes from commit subjects: "- subject" lines, the PR number kept as a link GitHub renders. */
 export const notesFromCommits = (subjects) => subjects.length ? subjects.map((s) => `- ${s}`).join('\n') : '- No changes since the last beta.'
+/** The closing lines of release notes: thanks to everyone whose commits are in the release (GitHub logins of the
+ *  squash-merged PRs' authors, bots left out, each once, A-Z) and the star sentence. Nothing that rewards a star. */
+export const thanksLines = (logins) => {
+  const people = [...new Set(logins.filter((l) => l && !/\[bot\]$|-bot$/i.test(l)))].sort((a, b) => a.localeCompare(b))
+  const thanks = people.length ? `Thanks to everyone who contributed to this release: ${people.map((l) => `@${l}`).join(', ')}.` : ''
+  return [thanks, 'If Taskdesk is useful to you, a star helps other people find it.'].filter(Boolean).join('\n\n')
+}
 
 export const hoursSince = (iso, now = Date.now()) => iso ? Math.round((now - Date.parse(iso)) / 36e5) : null
 

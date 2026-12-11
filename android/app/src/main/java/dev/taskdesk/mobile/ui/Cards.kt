@@ -222,11 +222,19 @@ fun OpenDoneCard(card: ChatEvent, a: CardActions) {
                 IconButton(onClick = { a.explain(card.id, i) }) { Icon(Glyphs.Help, tr("Explain"), tint = p.inkFaint.copy(alpha = 0.7f), modifier = Modifier.size(18.dp)) }
             }
         }
-        if (s.remind.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            s.remind.forEach { i -> AssistChip(onClick = { a.remindStep(i) }, label = { Text(steps[i].label) }, leadingIcon = { Icon(Icons.Filled.Notifications, null, Modifier.size(16.dp)) }) }
+        // With only reminders the first one is the main button, before Archive (an archived task gets no reminder;
+        // web/dock.ts doneSteps `main`).
+        val remindMain = s.primary == null && s.remind.isNotEmpty()
+        val chips = if (remindMain) s.remind.drop(1) else s.remind
+        if (chips.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            chips.forEach { i -> AssistChip(onClick = { a.remindStep(i) }, label = { Text(steps[i].label) }, leadingIcon = { Icon(Icons.Filled.Notifications, null, Modifier.size(16.dp)) }) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (ticked.isNotEmpty()) Button(onClick = { a.next(card, ticked); ticked = emptyList() }) { Text(if (ticked.size == 1) tr("Go on") else tr("Go on with {n}", "n" to ticked.size)) }
+            if (remindMain) Button(onClick = { a.remindStep(s.remind[0]) }) {
+                Icon(Icons.Filled.Notifications, null, Modifier.size(16.dp))
+                Text(" " + steps[s.remind[0]].label)
+            }
             OutlinedButton(onClick = a.archive) { Text(tr("Archive##verb")) }
         }
     }

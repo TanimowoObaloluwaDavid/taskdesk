@@ -230,11 +230,11 @@ export const UNDO_TABLE: Record<string, Entry> = {
  *  table must not record them a second time. */
 export const AT_CLICK = [
   "setModel", "use", "switchAccount", "defaultPlace", "openSideChat", "setSeen", "create", "todoTask", "reply", "setBugOffers",
-  "remind", "fork", "setBot", "nameJob", "cronJob", "setWork", "rename", "saveSettings", "accountOrder",
+  "remind", "fork", "setBot", "nameJob", "cronJob", "setWork", "rename", "saveSettings", "accountOrder", "providerEmail",
   "addTodo", "editTodo", "deleteTodo", "addTodoGroup", "editTodoGroup", "deleteTodoGroup",
   "addIssue", "editIssue", "deleteIssue", "restoreIssue", "addIssueGroup", "editIssueGroup", "deleteIssueGroup",
   "speechPrefs", "speechMachine",
-  "inboxSetRules", "inboxSetAuto", "inboxAddSource", "inboxEditSource", "inboxEditThread", "inboxGmail", "inboxSlackReact",
+  "inboxSetRules", "inboxSetSplits", "inboxSetAuto", "inboxAddSource", "inboxEditSource", "inboxEditThread", "inboxGmail", "inboxSlackReact",
 ];
 /** Calls that change nothing a person would take back: they read, check, open or preview something, or keep an edit
  *  that has its own undo (the file editor's ⌘Z). */

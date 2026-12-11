@@ -370,5 +370,18 @@
   "Add to a task": "Zu einer Aufgabe hinzufügen",
   "No task matches “{query}”.": "Keine Aufgabe passt zu „{query}“.",
   "1 file": "1 Datei",
-  "{count} files": "{count} Dateien"
+  "{count} files": "{count} Dateien",
+  "Display": "Anzeige",
+  "Grouping": "Gruppierung",
+  "Columns": "Spalten",
+  "Ascending": "Aufsteigend",
+  "Descending": "Absteigend",
+  "Reset to default": "Auf Standard zurücksetzen",
+  "Nothing here.": "Hier ist nichts.",
+  "No group": "Ohne Gruppe",
+  "No label": "Ohne Label",
+  "Label": "Label",
+  "No grouping": "Ohne Gruppierung",
+  "Last updated": "Zuletzt geändert",
+  "Last created": "Zuletzt erstellt"
 }

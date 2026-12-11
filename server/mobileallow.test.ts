@@ -145,3 +145,17 @@ test('the phone may read its dictation status (its speech languages), and post a
   assert.equal(ok('GET', '/api/dictate/cleanup'), false);
   assert.equal(ok('DELETE', '/api/dictate'), false);
 });
+
+test('phone builds in the stores can still reach their core routes', () => {
+  for (const [method, path] of [
+    ['GET', '/api/me'],
+    ['GET', '/api/folders'],
+    ['GET', '/api/models'],
+    ['GET', '/api/track'],
+    ['GET', '/api/server-update'],
+    ['POST', '/api/tasks'],
+    ['POST', '/api/tasks/task-1/seen'],
+    ['POST', '/api/voice'],
+    ['POST', '/api/upload'],
+  ]) assert.equal(ok(method, path), true, `${method} ${path}`);
+});

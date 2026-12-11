@@ -194,8 +194,6 @@ const DE = {
     'Dein Netzwerk ist an, aber der Server antwortet nicht über das Taskdesk-Netzwerk. Deine Aufgaben laufen auf dem Server weiter.',
   'Joining the Taskdesk network…': 'Trete dem Taskdesk-Netzwerk bei …',
   'This computer is joining your server’s network. This takes a few seconds.': 'Dieser Computer tritt dem Netzwerk deines Servers bei. Das dauert ein paar Sekunden.',
-  'macOS may then ask whether Taskdesk may find devices on your local network: that is only needed when your server is on your own network (at home or in the office).':
-    'macOS fragt danach eventuell, ob Taskdesk Geräte in deinem lokalen Netzwerk finden darf: Das braucht es nur, wenn dein Server in deinem eigenen Netzwerk steht (zu Hause oder im Büro).',
   'You are offline': 'Du bist offline',
   'Taskdesk connects again by itself when your network is back. Your tasks keep running on the server.':
     'Taskdesk verbindet sich von selbst wieder, sobald dein Netzwerk zurück ist. Deine Aufgaben laufen auf dem Server weiter.',
@@ -280,6 +278,9 @@ const DE = {
   '443/tcp (network and certificate)': '443/tcp (Netzwerk und Zertifikat)',
   '3478/udp (direct connections)': '3478/udp (direkte Verbindungen)',
   'What the server logged': 'Was der Server protokolliert hat',
+  'Copy for my agent': 'Für meinen Agenten kopieren',
+  'Copy the problem as a prompt for Claude Code or Codex (A)': 'Das Problem als Prompt für Claude Code oder Codex kopieren (A)',
+  'Copied': 'Kopiert',
   'User data for your new server': 'User Data für deinen neuen Server',
   'Paste it into the user data (or “initialization script”, “cloud-init”) field when you create the machine. Most providers take the cloud-config; use the script where only a shell script fits.':
     'Füge sie beim Erstellen der Maschine in das Feld für User Data (oder „Initialisierungsskript“, „cloud-init“) ein. Die meisten Anbieter nehmen die cloud-config; nimm das Skript, wo nur ein Shell-Skript passt.',

@@ -10,7 +10,7 @@ import { serverText, useT, whenAt } from "./i18n.ts";
 import { ago } from "./md.tsx";
 import { RepeatPicker } from "./Repeat.tsx";
 import { cronWords, fromCron, toCron, type Tr } from "./repeat.ts";
-import { rowMark } from "./rowstatus.ts";
+import { rowMark, rowMarkLabel } from "./rowstatus.ts";
 import { needsYou, viewOf } from "./view.ts";
 import { isTyping } from "./typing.ts";
 import { undoable } from "./undo.ts";
@@ -38,7 +38,7 @@ function Row({ t, now, where, owner, onOpen, pill, meta, when, action }: Omit<Co
   return (
     <div className="tp-row">
       <button type="button" className="tp-main" onClick={() => onOpen(t)}>
-        <RowMark mark={rowMark(t, viewOf(t, now), needsYou(t))} />
+        <RowMark mark={rowMark(t, viewOf(t, now), needsYou(t))} label={rowMarkLabel(t, rowMark(t, viewOf(t, now), needsYou(t)))} />
         <span className="tp-text">
           <span className="tp-title">{t.bot?.name?.trim() || serverText(t.title)}</span>
           <span className="tp-meta">
@@ -192,7 +192,7 @@ export function ScheduledPage({ tasks, flash, onNew, ...c }: Common & { tasks: T
             return (
               <div key={k} role="listitem" className={`tp-row sch-row${on ? " sel" : ""}${j.paused ? " paused" : ""}`} onMouseDown={() => setSel(i)}>
                 <button type="button" className="tp-main" onClick={() => c.onOpen(t)} data-tip={tr("Open its task · ↵")}>
-                  <RowMark mark={rowMark(t, viewOf(t, c.now), needsYou(t))} />
+                  <RowMark mark={rowMark(t, viewOf(t, c.now), needsYou(t))} label={rowMarkLabel(t, rowMark(t, viewOf(t, c.now), needsYou(t)))} />
                   <span className="tp-text">
                     <span className="tp-title">{name}</span>
                     <span className="tp-meta">

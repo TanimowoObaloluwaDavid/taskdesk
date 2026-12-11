@@ -62,6 +62,7 @@ export const DE_APP: Record<string, string> = {
   'Priority: pinned at the top, its questions pop up over other tasks.': 'Priorität: oben angeheftet, ihre Fragen erscheinen über anderen Aufgaben.',
   'Priority off.': 'Priorität aus.',
   'The agent is working: compact it when it is done.': 'Der Agent arbeitet: komprimiere, wenn er fertig ist.',
+  'No AI model is connected yet · ⇧A connect a model': 'Noch ist kein KI-Modell verbunden · ⇧A Modell verbinden',
   'A task waits for a usage limit; Taskdesk moves them to an account with room · ⇧A accounts': 'Eine Aufgabe wartet auf ein Nutzungslimit; Taskdesk verschiebt sie zu einem Konto mit Luft · ⇧A Konten',
   '{n} tasks wait for a usage limit; Taskdesk moves them to an account with room · ⇧A accounts': '{n} Aufgaben warten auf ein Nutzungslimit; Taskdesk verschiebt sie zu einem Konto mit Luft · ⇧A Konten',
   'Login needs you: {notice} · ⇧L': 'Login braucht dich: {notice} · ⇧L',

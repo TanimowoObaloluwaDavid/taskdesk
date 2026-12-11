@@ -7,7 +7,7 @@ name: Desktop release (Mac, Windows, Linux)
 #   macOS:   one app per architecture, signed with Developer ID, notarized, stapled: Taskdesk-arm64.dmg and
 #            Taskdesk-x64.dmg, Taskdesk-darwin-arm64.zip and -x64.zip with RELEASES-darwin-arm64.json and
 #            RELEASES-darwin-x64.json (the installed app's update: Electron's autoUpdater, Squirrel.Mac, serverType
-#            json). Until 2027-03-09 also Taskdesk-darwin-universal.zip and RELEASES.json, the bridge for apps
+#            json). Until 2026-12-20 also Taskdesk-darwin-universal.zip and RELEASES.json, the bridge for apps
 #            installed from the earlier universal releases (they look for these two names; no dmg);
 #   Windows: TaskdeskSetup.exe, the portable zip, and RELEASES + the full .nupkg the installed apps update from;
 #   Linux:   Taskdesk-x86_64.AppImage and Taskdesk-aarch64.AppImage (they update themselves), taskdesk_amd64.deb,
@@ -223,7 +223,7 @@ jobs:
   # One app per architecture (about half the size of a universal one: docs/RELEASING.md, "One build per architecture"),
   # each on a runner of its own architecture, so the smoke test runs the very binary people get. `universal` is the
   # bridge for apps installed from the earlier universal releases: they look for Taskdesk-darwin-universal.zip and
-  # RELEASES.json, so those two keep going out (no dmg) until 2027-03-09 (LEGACY_UNIVERSAL_UNTIL in
+  # RELEASES.json, so those two keep going out (no dmg) until 2026-12-20 (LEGACY_UNIVERSAL_UNTIL in
   # scripts/mac-sign.mjs); the app inside already updates into its own architecture's zip.
   mac:
     needs: decide
@@ -377,11 +377,6 @@ jobs:
       contents: write
       actions: write
     timeout-minutes: 20
-    env:
-      # GITHUB_TOKEN may not tag a commit whose workflow files differ from master's (master moved on during the
-      # ~50 min build after a workflow change: Publish 403 on runs 48328830233, 48337224101). RELEASE_TOKEN
-      # (Contents + Workflows write), when set, can; same pattern as promote.yml.
-      GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -415,7 +410,25 @@ jobs:
           mkdir -p "$db"
           rpm --dbpath "$db" --import src/deploy/linux/taskdesk.asc
           for f in out/*.rpm; do rpm --dbpath "$db" -K "$f" | tee /dev/stderr | grep -q 'signatures OK' || { echo "$f is not signed"; exit 1; }; done
+      - name: Release app token
+        # The GitHub App "Taskdesk Release" (docs/RELEASING.md, "Release token"), once the variable
+        # RELEASE_APP_CLIENT_ID is set: a token for this repository only, valid for an hour. If it fails, the step
+        # below still tags with RELEASE_TOKEN, then GITHUB_TOKEN, and "Release app token failed" turns the run red.
+        id: app-token
+        if: vars.RELEASE_APP_CLIENT_ID != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
       - name: Publish
+        env:
+          # GITHUB_TOKEN may not tag a commit whose workflow files differ from master's (master moved on during the
+          # ~50 min build after a workflow change: Publish 403 on runs 48328830233, 48337224101). The release app's
+          # token (Contents + Workflows write) can, and RELEASE_TOKEN until the app is set; same pattern as promote.yml.
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.RELEASE_TOKEN || github.token }}
         run: |
           v="${{ needs.decide.outputs.version }}"
           tag="desktop-v$v"
@@ -446,6 +459,14 @@ jobs:
           # desktop-channel.yml fills them when promote.yml makes this build (or a later one) stable. A new build is
           # on edge only: installed apps on the edge channel update to it (electron/updater.cjs).
           echo "Published $tag" >> "$GITHUB_STEP_SUMMARY"
+      - name: Release app token failed
+        # RELEASE_APP_CLIENT_ID is set, but no app token could be made (a wrong ID or key, the app not installed on
+        # this repository, GitHub down). The tag above went on with the fallback; this makes the broken setup visible
+        # instead of quietly using RELEASE_TOKEN or GITHUB_TOKEN for good.
+        if: ${{ !cancelled() && steps.app-token.outcome == 'failure' }}
+        run: |
+          echo "::error::The release app's token could not be made (step \"Release app token\"): check the variable RELEASE_APP_CLIENT_ID, the secret RELEASE_APP_KEY and the app's installation (docs/RELEASING.md, \"Release token\")."
+          exit 1
 
   # The real path of an update: the previous release, installed from GitHub, updates itself from this one.
   update-windows:

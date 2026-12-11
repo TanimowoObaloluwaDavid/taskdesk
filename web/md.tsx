@@ -4,10 +4,12 @@ import DOMPurify from 'dompurify';
 import { SHELL_LANGS, commandOf, langOf, shellTokens } from './shellblock.ts';
 import { copyLine } from './copyline.ts';
 import { t as tr, useLang } from './i18n.ts';
+import { appPage } from './links.ts';
 
 marked.setOptions({ gfm: true, breaks: true });
 DOMPurify.addHook('afterSanitizeAttributes', (node) => {
-  if (node.tagName === 'A') {
+  // A link to a Taskdesk page (#/settings/…) stays in this window, like a card's link chip; every other one opens apart.
+  if (node.tagName === 'A' && !appPage(node.getAttribute('href'))) {
     node.setAttribute('target', '_blank');
     node.setAttribute('rel', 'noreferrer');
   }

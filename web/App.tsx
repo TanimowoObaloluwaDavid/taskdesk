@@ -18,6 +18,8 @@ import {
 } from "./api.ts";
 import { Chat, EXPLAIN, PICK_SEND, PICK_TOGGLE, type CardRef } from "./Chat.tsx";
 import { DROP_QUOTE, QUOTE_MSG, QUOTE_SELECTION } from "./quote.ts";
+import { chatLoadError, reloadOnReconnect } from "./chatload.ts";
+import { reportError } from "./errors.ts";
 import { OPEN_FIND } from "./find.ts";
 import { hasPr, prQuery } from "./prs.ts";
 import {
@@ -42,7 +44,7 @@ import { cancelableVoice, retryableVoice, type Recording } from "./voice.ts";
 import { joinSaid, type Dictated } from "./voicetext.ts";
 import { Onboarding } from "./Onboarding.tsx";
 import { I, RowMark } from "./icons.tsx";
-import { ROW_WORD_TEXT, rowKind, rowMark, rowWord } from "./rowstatus.ts";
+import { ROW_WORD_TEXT, rowKind, rowMark, rowMarkLabel, rowWord } from "./rowstatus.ts";
 import { BotFace } from "./BotFace.tsx";
 import { ago, duration, folderName } from "./md.tsx";
 import { splitIssueKey } from "./issuekey.ts";
@@ -124,6 +126,7 @@ import { clampShare, openTodoCount, readSide } from "./side.ts";
 import { withFace } from "./botface.ts";
 import { WORK_EVENT, type WorkEvent, type WorkTab } from "./WorkList.tsx";
 import { BotSettings, BotsBoard, BotsSide, BotTiles, companiesOf, unitsOf, TEMPLATES, type BotTemplate } from "./Bots.tsx";
+import { archivedBots, botsBehind } from "./botlist.ts";
 import { HireBot, type BuildExtra } from "./HireBot.tsx";
 import { Badge, Button, CloseX, Dot, Empty, IconButton, Segmented } from "./ui.tsx";
 import { builderPrompt } from "./botdir.ts";
@@ -187,7 +190,7 @@ const srvBeforeOf = (): ServerBefore | undefined => {
 import { dockOf, withNote } from "./dock.ts";
 import { DOCK_KEY } from "./Dock.tsx";
 import { appVersionLabel, behindLabel, serverVersionLabel, updateLabel } from "./serverinfo.ts";
-import { deviceId, deviceRows, type SeenDevice } from "./devices.ts";
+import { desktopReporter, deviceId, deviceRows, type SeenDevice } from "./devices.ts";
 import { clientOs, computerName } from "./device.ts";
 import { isTyping } from "./typing.ts";
 import { badgeClass } from "./ui/classes.ts";
@@ -312,7 +315,7 @@ const store = {
 export function App() {
   const [serverTasks, setTasks] = useState<Task[]>([]);
   // Every action shows at once; the service gets it in the background (web/optimistic.ts).
-  const { tasks: tasksAll, mutate, add: addNow } = useOptimisticTasks(serverTasks);
+  const { tasks: tasksAll, mutate, add: addNow, pending: pendingTasks } = useOptimisticTasks(serverTasks);
   // The newest mutate for undo steps that run long after the click (undo.ts).
   const mutateRef = useRef(mutate);
   mutateRef.current = mutate;
@@ -376,6 +379,11 @@ export function App() {
   selectedRef.current = selected;
   // Loads of chat events: at most two at a time, the open task jumps the queue.
   const evLoads = useRef({ queue: [] as string[], busy: new Set<string>(), running: 0, tries: new Map<string, number>() });
+  // Chats whose load failed and that have nothing to show yet: the chat shows the error with Try again instead of
+  // endless placeholders (#1322).
+  const [evErrors, setEvErrors] = useState<Record<string, string>>({});
+  const evErrorsRef = useRef(evErrors);
+  evErrorsRef.current = evErrors;
   const loadEvents = useCallback((id: string, first = false, again = false) => {
     const q = evLoads.current;
     if (q.busy.has(id)) {
@@ -405,11 +413,19 @@ export function App() {
             // The chat as the service has it now: my messages still marked "Sending" settle against it (unsent.ts).
             chatLoadedRef.current(next);
             q.tries.delete(next);
+            if (evErrorsRef.current[next]) setEvErrors(({ [next]: _gone, ...rest }) => rest);
           })
-          .catch(() => {
-            // A load after a reconnect must not get lost (the service may still be starting): try again a few times.
+          .catch((e: unknown) => {
+            // A chat that has nothing to show yet: the error instead of placeholders, and the error log (#1322).
+            if (!eventsRef.current[next]) {
+              const msg = e instanceof Error ? e.message : String(e);
+              setEvErrors((m) => (m[next] === msg ? m : { ...m, [next]: msg }));
+              reportError("error", new Error(chatLoadError(next, msg)));
+            }
+            // No load may get lost (the service may still be starting, the connection may come back): try again a
+            // few times, also a first load (#1322).
             const n = (q.tries.get(next) ?? 0) + 1;
-            if (!again || n > 5) return void q.tries.delete(next);
+            if (n > 5) return void q.tries.delete(next);
             q.tries.set(next, n);
             setTimeout(() => loadEvents(next, next === selectedRef.current, true), 1000 * 2 ** n);
           })
@@ -1201,15 +1217,31 @@ export function App() {
     desktopUpdater()?.appVersion?.().then((v) => setDesktopVersion(v ?? null)).catch(() => {});
   }, []);
   // The desktop app tells the server its own version and channel, for the Versions list of every device (server/devices.ts).
+  // Re-checks on window focus, updater events, and when opening Settings › General › Versions so an edit to the channel
+  // file outside the UI shows up without restarting (#1347).
+  const reportDesktopRef = useRef<((force?: boolean) => Promise<boolean>) | null>(null);
+  if (!reportDesktopRef.current) {
+    reportDesktopRef.current = desktopReporter({
+      version: () => desktopUpdater()?.appVersion?.() ?? Promise.resolve(null),
+      channel: () => desktopUpdater()?.updateChannel?.() ?? Promise.resolve(null),
+      send: (d) => api.deviceSeen(d),
+      id: () => deviceId(),
+      name: () => {
+        const os = clientOs();
+        return tr("Desktop app on {computer}", { computer: tr(computerName(os === "mac" || os === "windows" || os === "linux" ? os : null)) });
+      },
+    });
+  }
   useEffect(() => {
     if (!desktopVersion) return;
-    const os = clientOs();
-    const name = tr("Desktop app on {computer}", { computer: tr(computerName(os === "mac" || os === "windows" || os === "linux" ? os : null)) });
-    void (desktopUpdater()?.updateChannel?.() ?? Promise.resolve(null))
-      .catch(() => null)
-      .then((channel) => api.deviceSeen({ kind: "desktop", id: deviceId(), name, version: desktopVersion.version, build: desktopVersion.build, channel: channel ?? null }))
-      .catch(() => {});
+    void reportDesktopRef.current?.();
   }, [desktopVersion, desktopChannel]);
+  useEffect(() => {
+    if (!desktopVersion) return;
+    const onFocus = () => void reportDesktopRef.current?.();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [desktopVersion]);
   useEffect(() => {
     if (server) return;
     const load = () => api.version().then(setLocalVersion).catch(() => {});
@@ -1591,10 +1623,20 @@ export function App() {
     }
   }, [bugOffers, flash]);
   // Settings › General › Versions (web/devices.ts): which version runs where, per device, read each time the page opens.
+  // Refresh this desktop app's channel from disk first so a channel edited outside the UI shows up right away (#1347).
   const [devices, setDevices] = useState<SeenDevice[] | null>(null);
   useEffect(() => {
     if (settings !== "general") return;
-    api.devices().then((r) => setDevices(r.devices)).catch(() => setDevices([]));
+    let live = true;
+    void (reportDesktopRef.current?.(true) ?? Promise.resolve(false)).finally(() =>
+      api
+        .devices()
+        .then((r) => live && setDevices(r.devices))
+        .catch(() => live && setDevices([])),
+    );
+    return () => {
+      live = false;
+    };
   }, [settings]);
   useEffect(() => {
     if (settings === "care" || settings === "reports" || bugOffers === null) loadBugReports();
@@ -1898,7 +1940,9 @@ export function App() {
     limitSeen.current = ids;
     if (![...ids].some((id) => !seen?.has(id))) return;
     // Server mode switches the account by itself at a limit: a short notice, never a window that opens on its own.
-    if (server) flash(ids.size === 1 ? tr("A task waits for a usage limit; Taskdesk moves them to an account with room · ⇧A accounts") : tr("{n} tasks wait for a usage limit; Taskdesk moves them to an account with room · ⇧A accounts", { n: ids.size }));
+    // No model connected at all (#1361): no usage limit to wait for, the same words as the chat's banner.
+    if (server && limited.every((t) => t.limitNoModel)) flash(tr("No AI model is connected yet · ⇧A connect a model"));
+    else if (server) flash(ids.size === 1 ? tr("A task waits for a usage limit; Taskdesk moves them to an account with room · ⇧A accounts") : tr("{n} tasks wait for a usage limit; Taskdesk moves them to an account with room · ⇧A accounts", { n: ids.size }));
     else setAccounts(true);
   }, [loaded, limited.map((t) => t.id).join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1923,7 +1967,10 @@ export function App() {
     const d = desktopUpdater();
     if (!d?.onAppUpdate) return;
     void d.appUpdate?.().then((u) => setAppUpdate(u ?? null)).catch(() => {});
-    return d.onAppUpdate((u) => setAppUpdate(u ?? null));
+    return d.onAppUpdate((u) => {
+      setAppUpdate(u ?? null);
+      void reportDesktopRef.current?.();
+    });
   }, []);
   const closeAppUpdate = useCallback(() => {
     const v = appUpdate?.version ?? "";
@@ -2068,7 +2115,8 @@ export function App() {
         api.system().then(setSys).catch(() => {});
         loadTasks();
         // Events may have come while offline: load the chats again, but keep showing the old ones meanwhile.
-        for (const id of Object.keys(eventsRef.current)) loadEvents(id, id === selectedRef.current, true);
+        // Also the open chat and chats whose load failed, which have no events yet (#1322).
+        for (const id of reloadOnReconnect(Object.keys(eventsRef.current), selectedRef.current, Object.keys(evErrorsRef.current))) loadEvents(id, id === selectedRef.current, true);
       };
       ws.onclose = lost;
       ws.onmessage = (e) => {
@@ -2340,9 +2388,10 @@ export function App() {
   }, [loaded, tab, query, archiveNext]);
   // The open task in full (the list leaves out its session details: slash commands, connectors, subagents), and a
   // task the list does not have (a link to an archived one) loaded on its own. Once per task and page load.
+  // Wait while a newly started task is still being created on the server (no 404 before POST /api/tasks finishes).
   const fullLoaded = useRef(new Set<string>());
   useEffect(() => {
-    if (!loaded || !selected || inboxThread || fullLoaded.current.has(selected)) return;
+    if (!loaded || !selected || inboxThread || fullLoaded.current.has(selected) || pendingTasks.has(selected)) return;
     const have = tasksAll.find((t) => t.id === selected);
     if (have && "commands" in have) return;
     fullLoaded.current.add(selected);
@@ -2350,7 +2399,7 @@ export function App() {
       .task(selected)
       .then((t) => setTasks((live) => mergeSome(live, [t])))
       .catch(() => {});
-  }, [loaded, selected, inboxThread, tasksAll]);
+  }, [loaded, selected, inboxThread, tasksAll, pendingTasks]);
   // A task opens on the chat that was open in it last (like Conductor's tabs).
   const lastChat = useRef<Record<string, string>>({});
   if (task && mainTask) lastChat.current[mainTask.id] = task.id;
@@ -2374,11 +2423,14 @@ export function App() {
   // Read again when a Bot's state, face or name changes (not on every update of a working turn), a few seconds later; the WhatsApp
   // chat counts too (a person with only the Personal Assistant).
   const botKey = !botsShown ? "" : tasksAll.filter((t) => t.bot || t.channel).map((t) => `${t.id}:${t.status}:${t.pending ?? ""}:${t.asking ? 1 : 0}:${t.busy ? 1 : 0}:${t.bot?.metric?.at ?? 0}:${t.bot?.face ?? ""}:${t.bot?.name ?? ""}`).join(",");
+  // A Bot unarchived, archived or hired is read at once: until then All Bots would miss it (#1365).
+  const botsLag = useRef(false);
+  botsLag.current = botsBehind(tasksAll, bots, mp ? myBot : undefined);
   useEffect(() => {
     if (!botKey) return setBots([]);
     let live = true;
     const load = () => api.bots().then((b) => live && setBots(b), () => {});
-    const soon = window.setTimeout(load, 1500);
+    const soon = window.setTimeout(load, botsLag.current ? 0 : 1500);
     const iv = window.setInterval(load, 60_000);
     return () => {
       live = false;
@@ -2707,13 +2759,14 @@ export function App() {
 
   // Git info of the open task: on open, and each time its agent starts or stops.
   const busy = task?.busy;
+  const selectedPending = !!selected && pendingTasks.has(selected);
   useEffect(() => {
-    if (!selected) return;
+    if (!selected || selectedPending) return;
     api
       .info(selected)
       .then((i) => setInfo((all) => ({ ...all, [selected]: i })))
       .catch(() => {});
-  }, [selected, busy]);
+  }, [selected, busy, selectedPending]);
 
   // In Needs you, J/K go only to tasks that still need the person (an open task from another tab keeps a row there,
   // J/K skip it).
@@ -2950,14 +3003,15 @@ export function App() {
   const keepUnreadRef = useRef<string | null>(null);
   const openUnread = !!task && isUnread(task, pinWho());
   const openId = task?.id ?? null;
+  const openPending = !!openId && pendingTasks.has(openId);
   useEffect(() => {
     if (keepUnreadRef.current && keepUnreadRef.current !== openId) keepUnreadRef.current = null;
-    if (!openId || !openUnread || keepUnreadRef.current === openId) return;
+    if (!openId || !openUnread || keepUnreadRef.current === openId || openPending) return;
     const mark = () => !document.hidden && markSeen(openId);
     mark();
     document.addEventListener("visibilitychange", mark);
     return () => document.removeEventListener("visibilitychange", mark);
-  }, [openId, openUnread, markSeen]);
+  }, [openId, openUnread, openPending, markSeen]);
   const archiveRow = useCallback(
     (t: Task) => {
       if (denied(t, t.status === "archived" ? "unarchive" : "archive")) return;
@@ -5313,6 +5367,7 @@ export function App() {
                           .setUpdateChannel(c)
                           .then((v) => {
                             setLocalVersion(v);
+                            void reportDesktopRef.current?.();
                             flash(tr("Channel: {channel}. This computer follows it from its next update, within 5 minutes (never back to an older version)", { channel: tr(channelName(c)) }));
                           })
                           .catch((e) => flash((e as Error).message))
@@ -5577,6 +5632,8 @@ export function App() {
       task={task}
       setupSession={setupTaskOpen}
       events={events[task.id]}
+      loadError={evErrors[task.id]}
+      onRetryLoad={() => loadEvents(task.id, true, true)}
       stream={streams[task.id] ?? ""}
       info={info[task.id] ?? null}
       panelOpen={panel}
@@ -6055,7 +6112,7 @@ export function App() {
                     setPhoneChat(true);
                   }}
                 >
-                  <RowMark mark={rowMark(t, v, needsYou(t))} />
+                  <RowMark mark={rowMark(t, v, needsYou(t))} label={rowMarkLabel(t, rowMark(t, v, needsYou(t)))} />
                   <span className="srow-text">
                     <span className="srow-title">
                       {t.bot && <span className="srow-face" aria-hidden="true"><BotFace face={face || "🤖"} /></span>}
@@ -6299,7 +6356,7 @@ export function App() {
           />
           </>
         ) : botsBoard && botsShown ? (
-          <BotsBoard bots={myBots} now={now} onOpen={openBot} onHire={(t) => setHire({ start: t })} onSettings={(id) => setBotEdit(id)} onAssistant={() => setSettings(assistantSection())} />
+          <BotsBoard bots={myBots} archived={archivedBots(tasks, bots, mp ? myBot : undefined)} now={now} onOpen={openBot} onHire={(t) => setHire({ start: t })} onSettings={(id) => setBotEdit(id)} onAssistant={() => setSettings(assistantSection())} />
         ) : inboxThread && inbox && !task ? (
           <div className={`ib-split ${inbox.threads.some((t) => t.id === inboxThread) ? "" : "solo"}`}>
             <InboxThreadPane id={inboxThread} data={inbox} now={now} flash={flash} onBack={() => go({ page: "inbox" }, true)} onOpen={(id) => go({ page: "inbox", thread: id }, true)} />

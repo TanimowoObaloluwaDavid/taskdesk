@@ -190,6 +190,13 @@ export function VoiceMic({ voice }: { voice: Voice }) {
   );
 }
 
+/** The mic's problem as a visible line under the box ("No microphone found …", #1180, #1343): every box with a
+ *  `VoiceMic` shows it, not only the mic's tooltip. */
+export function VoiceError({ voice }: { voice: Voice }) {
+  if (!voice.error || voice.recording) return null;
+  return <div className="voice-error" role="alert">{voice.error}</div>;
+}
+
 /** The pill in the box's bottom row while recording, in place of the send button: × deletes the recording, the time,
  *  the live waveform, and ✓ stops it: the speech is transcribed and cleaned up and comes into the box to edit. */
 export function VoiceBar({ voice }: { voice: Voice }) {
@@ -320,6 +327,8 @@ export function VoiceHead({ voice, onRetry, onCancel, dictated = false }: { voic
       <span className="voice-state">{tr("Nothing heard")}</span>
     ) : look.note === "cancelled" ? (
       <span className="voice-state bad">{tr("Cancelled · the agent has the audio")}</span>
+    ) : look.note === "stopped" ? (
+      <span className="voice-state bad">{tr("Stopped · not sent to the agent")}</span>
     ) : voice.state === "failed" ? (
       <span className="voice-state bad" data-tip={voice.error}>
         {tr("Could not transcribe · the agent has the audio")}

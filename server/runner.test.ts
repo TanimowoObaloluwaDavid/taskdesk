@@ -558,6 +558,10 @@ test('all Claude accounts already limited before a turn starts: falls back to a 
     await send(stuck.id, 'still limited', 'continue', 'person', undefined, { person: 'sam' });
     assert.equal(store.getTask(stuck.id)!.pending, 'limit');
     assert.equal(store.getTask(stuck.id)!.provider, undefined);
+    // A real limit (an account there, but limited) keeps the limit text and banner; no account at all: noaccount.test.ts (#1336).
+    assert.ok(!store.getTask(stuck.id)!.limitNoModel, 'the usage-limit banner, not "no model connected"');
+    const said = store.getEvents(stuck.id).filter((e) => e.kind === 'status').map((e) => (e.kind === 'status' ? e.text : '')).join('\n');
+    assert.match(said, /No Claude account is usable right now \(all limited/);
 
     // Once a flat-rate fallback provider becomes available, resumeOnFallback moves the waiting task onto it.
     fs.writeFileSync(path.join(data, 'providers.json'), JSON.stringify([

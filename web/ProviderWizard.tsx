@@ -230,7 +230,9 @@ export function ProviderWizard({ initialKind, onClose, onAdded }: { initialKind?
           </div>
           <p className="acct-note">
             {entry.multi && existingOf(entry, providers).length
-              ? tr('You have {n} of these already; this one is added next to it.', { n: existingOf(entry, providers).length })
+              ? entry.account
+                ? tr('You have {n} of these already; this one is another account. Sign in with a different login next: when one account hits its limit, tasks go on with the other.', { n: existingOf(entry, providers).length })
+                : tr('You have {n} of these already; this one is added next to it.', { n: existingOf(entry, providers).length })
               : tr('The name shows in the model picker and on every task that runs on it.')}
           </p>
         </div>
@@ -432,7 +434,7 @@ function SignInStep({ entry, catalog, prov, onProv, onBack, onClose }: { entry: 
           <Logo kind={logoKey({ kind: entry.kind, agent: entry.agent })} size={20} />
           <span className="wiz-entry-name">{status?.name ?? tr(entry.label)}</span>
           {status ? <Badge tone={ready ? 'ok' : 'warn'}>{ready ? tr('Ready') : tr('Not ready')}</Badge> : <Spinner />}
-          <span className="wiz-status" role="status">{status ? serverText(status.status) : tr('Checking…')}</span>
+          <span className="wiz-status" role="status">{status ? [status.email, serverText(status.status)].filter(Boolean).join(' · ') : tr('Checking…')}</span>
         </div>
 
         {/* Claude adds an account each time (several accounts take turns at their limits), also when one is ready. */}

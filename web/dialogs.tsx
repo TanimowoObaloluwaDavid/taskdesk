@@ -1,3 +1,5 @@
+import { ProviderEmailForm } from './ProviderEmail.tsx';
+import { useAntigravitySignIn } from './AntigravitySignIn.tsx';
 import { keyText, modKey } from './keys.ts';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Logo } from './Logo.tsx';
@@ -24,7 +26,7 @@ import { englishOf, serverText, uiLocale, t, useT, whenAt } from './i18n.ts';
 const inElectron = navigator.userAgent.includes('Electron');
 
 /** A key column text ("⇧1 – ⇧9, then ⇧↵") with its keys as keycaps; words between them stay text. */
-const KEY = /^(?:[⌘⇧⌥⌃]*[A-Z0-9↵↑↓\\`?]|[⌘⇧⌥⌃]+,|esc)$/;
+const KEY = /^(?:[⌘⇧⌥⌃]*(?:[A-Z0-9↵↑↓\\`?]|Tab)|[⌘⇧⌥⌃]+,|esc)$/;
 export function keycaps(text: string): ReactNode {
   if (text === '/') return <kbd>/</kbd>;
   return text.split(/\s+/).filter(Boolean).map((part, i) => {
@@ -62,6 +64,7 @@ export function Help({ onClose, server = false, caps: given, whatsapp = false }:
     ['J / K   or   ↓ / ↑', 'Next / previous task'],
     ['#Inbox', ''],
     ['J / K', 'Next / previous conversation'],
+    ['Tab / ⇧Tab', 'Next / previous split (the tabs: Important, Other, …)'],
     ['/', 'Search every conversation and your mailbox (Esc closes)'],
     ['↵', 'Open the conversation'],
     ['⌘↵', 'Send the draft'],
@@ -274,7 +277,7 @@ export function resetText(ms: number | null): string {
   return t('resets {when}', { when: new Intl.DateTimeFormat(uiLocale(), { weekday: 'short', hour: 'numeric', minute: '2-digit' }).format(ms) });
 }
 
-export function Bar({ label, w }: { label: string; w: UsageWindow | null }) {
+export function Bar({ label, w, tip }: { label: string; w: UsageWindow | null; /** The tooltip instead of the reset time (OneBar: every window). */ tip?: string }) {
   const tr = useT();
   if (!w)
     return (
@@ -291,7 +294,7 @@ export function Bar({ label, w }: { label: string; w: UsageWindow | null }) {
   const used = Math.max(0, Math.min(100, Math.round(w.pct)));
   return (
     // The same as the iPhone: the bar fills with what is used, the number says the same, red from 90 %.
-    <div className={`ubar ${used >= 90 ? 'full' : ''}`} title={w.resetsAt ? `${label}: ${resetText(w.resetsAt)}` : undefined}>
+    <div className={`ubar ${used >= 90 ? 'full' : ''}`} title={tip ?? (w.resetsAt ? `${label}: ${resetText(w.resetsAt)}` : undefined)}>
       <div className="ubar-top">
         <span>
           {label} <b>{tr('{n}% used', { n: used })}</b>
@@ -319,6 +322,30 @@ export function UsageBars({ usage }: { usage: NonNullable<Account['usage']> }) {
       {usage.scoped?.map((s) => <Bar key={s.label} label={tr('{model} · week', { model: s.label })} w={s} />)}
     </span>
   );
+}
+
+/** One bar for an account or provider: the window that limits now (the fullest: 5 h, week or a model group), every
+ *  window with its reset time in the tooltip. Nothing when it reports none. */
+export function OneBar({ wins }: { wins: Win[] }) {
+  const tr = useT();
+  const w = wins.reduce<Win | null>((best, x) => (!best || x.pct > best.pct ? x : best), null);
+  if (!w) return null;
+  const cap = (n: string) => n[0].toUpperCase() + n.slice(1);
+  const tip = wins.map((x) => `${cap(x.name)}: ${tr('{n}% used', { n: Math.round(x.pct) })}${x.resetsAt ? ` · ${resetText(x.resetsAt)}` : ''}`).join('\n');
+  return (
+    <span className="acct-bars">
+      <Bar label={cap(w.name)} w={{ pct: w.pct, resetsAt: w.resetsAt }} tip={tip} />
+    </span>
+  );
+}
+
+/** A Claude account's windows for OneBar: 5 h (none when Claude reports only a weekly limit), week, per-model weeks. */
+export function claudeWins(usage: NonNullable<Account['usage']>): Win[] {
+  return [
+    !usage.noFiveHour && usage.fiveHour ? { name: '5 h', pct: usage.fiveHour.pct, resetsAt: usage.fiveHour.resetsAt ?? null } : null,
+    usage.sevenDay ? { name: t('Week'), pct: usage.sevenDay.pct, resetsAt: usage.sevenDay.resetsAt ?? null } : null,
+    ...(usage.scoped ?? []).map((x) => ({ name: t('{model} · week', { model: x.label }), pct: x.pct, resetsAt: x.resetsAt ?? null })),
+  ].filter((x): x is Win => !!x);
 }
 
 /** A provider's usage windows as bars (Antigravity per model group, Codex 5 h and week); nothing when it reports none. */
@@ -394,6 +421,7 @@ export function AccountSwitch({
   const [removing, setRemoving] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   // Shared server: each person types their own provider key here (no terminal, no env file).
+  const [emailFor, setEmailFor] = useState<string | null>(null);
   const [keyFor, setKeyFor] = useState<ProviderStatus | null>(null);
   const [keyValue, setKeyValue] = useState('');
   // Mac only: the email of a Claude account to add (taskdesk signs it in, in a terminal). null = the form is closed.
@@ -481,7 +509,9 @@ export function AccountSwitch({
       .catch((e) => setError((e as Error).message));
   };
 
+  const googleLogin = useAntigravitySignIn(load);
   const terminal = (p: ProviderStatus, what: 'key' | 'login') => {
+    if (what === 'login' && p.kind === 'antigravity') return void googleLogin.start(p);
     if (what === 'key' && server && isMultiplayer()) {
       setKeyFor(p);
       setKeyValue('');
@@ -572,7 +602,7 @@ export function AccountSwitch({
   };
 
   useEffect(() => {
-    if (choose || adding || keyFor || newEmail !== null) return;
+    if (googleLogin.dialog || emailFor || choose || adding || keyFor || newEmail !== null) return;
     const onKey = (e: KeyboardEvent) => {
       if (keyAway() || rowMenuOpen()) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -606,6 +636,7 @@ export function AccountSwitch({
     return () => window.removeEventListener('keydown', onKey, true);
   });
 
+  if (googleLogin.dialog) return googleLogin.dialog;
   if (adding)
     return (
       <ProviderWizard
@@ -758,6 +789,7 @@ export function AccountSwitch({
           const keyLabel = p.ready && !/sign|ChatGPT/i.test(p.status) ? tr('new key') : tr('enter key');
           const loginLabel = p.signIn ? tr('sign in with {how}', { how: p.signIn }) : tr('sign in');
           const items: Item[] = [
+            ...(!p.emailReported ? [{ label: tr('Account email'), run: () => setEmailFor(p.id) }] : []),
             ...(p.ready ? [{ label: tr('Choose a model'), keys: '↵', run: () => pickProvider(p) }] : []),
             ...(p.loginCommand ? [{ label: p.signIn ? tr('Sign in with {with}', { with: p.signIn }) : tr('Sign in'), keys: 'S', run: () => terminal(p, 'login') }] : []),
             ...(p.key ? [{ label: p.ready && !/sign|ChatGPT/i.test(p.status) ? tr('Replace key') : tr('Enter key'), keys: 'Y', run: () => terminal(p, 'key') }] : []),
@@ -782,7 +814,7 @@ export function AccountSwitch({
                     {busy === p.id && <Badge>{tr('Switching…')}</Badge>}
                   </>
                 }
-                sub={sub}
+                sub={[p.email, sub].filter(Boolean).join(' · ')}
                 note={removing === p.id ? tr('Press ⌫ again to remove this provider (the key stays in {where}).', { where: isServerMode() ? '/etc/taskdesk/env' : tr('the Keychain') }) : statusLine}
                 noteBad={!p.ready}
                 bars={removing !== p.id && <WinBars wins={wins} />}
@@ -793,7 +825,9 @@ export function AccountSwitch({
                   ...(admin ? [['⌫', tr('remove')] as KeyHint] : []),
                 ]}
                 items={items}
-              />
+              >
+                {emailFor === p.id && <ProviderEmailForm provider={p} onClose={() => setEmailFor(null)} onSaved={loadProviders} />}
+              </ProviderCard>
             </Fragment>
           );
         })}

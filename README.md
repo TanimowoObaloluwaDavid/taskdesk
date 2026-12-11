@@ -175,6 +175,8 @@ Found a bug or want a feature? Open an [issue](https://github.com/taskdeskdev/ta
 `pnpm typecheck && pnpm test` before you commit. See [CONTRIBUTING.md](CONTRIBUTING.md). Questions and ideas:
 [Discussions](https://github.com/taskdeskdev/taskdesk/discussions). Security issues: [SECURITY.md](SECURITY.md).
 
+If Taskdesk is useful to you, a star helps other people find it.
+
 ## License
 
 [MIT](LICENSE) © Sauerbier & Gutberlet GmbH and contributors. The name and logo are covered by [TRADEMARK.md](TRADEMARK.md). <!-- private-scan: allow copyright holder -->

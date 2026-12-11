@@ -1,20 +1,21 @@
-// ⇧A on a shared server: Models, a two-pane page. The head (Refresh, Add provider · A), then one short card with the
-// general options (the preferred model, how Automatic leans, Your order or Most room left); below a list of the vendors
-// on the left (Claude accounts, Google, OpenAI, open source; vendors.ts): only vendors with something in them. The
-// vendors with a ready subscription come first, numbered in the order Automatic tries them, and are dragged there to
-// change it (DragList.tsx); the rest follow below a divider, Claude first, then ready ones, then by name
-// (`vendorOrder`), each with its count and a red dot while one of it is limited. The right side shows only the picked vendor (J/K or
-// ↑/↓; below 720 px the list is a column of logos). Each provider and account there is a ProviderCard, the same card as
-// on a computer (AccountSwitch): its status badge, plan, status line, usage bars and ⋯ menu (order, cap, sharing, key,
-// edit, remove). Add provider opens the wizard (ProviderWizard.tsx), Claude among the others.
+import { ProviderEmailForm } from './ProviderEmail.tsx';
+import { useAntigravitySignIn } from './AntigravitySignIn.tsx';
+// ⇧A on a shared server: Models. The head (Refresh, Add provider · A), then one short card with the general options:
+// the preferred model, how Automatic leans, and the priority of usage of the subscriptions (Your order or Most room
+// left, with the subscriptions as logo chips in that order, dragged to change it, SubChips.tsx). Below, every vendor in
+// one list (Claude accounts, Google, OpenAI, open source; vendors.ts): the ranked vendors first, in the order Automatic
+// tries them, then the rest (`vendorOrder`), each a big title and one box of low rows. Each provider and account is a
+// ProviderCard, the same card as on a computer (AccountSwitch): its status badge, plan, status line, one usage bar (the
+// window that limits now, all windows in its tooltip) and ⋯ menu (order, cap, sharing, key, edit, remove). Add
+// provider opens the wizard (ProviderWizard.tsx), Claude among the others.
 import { I } from './icons.tsx';
 import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { record } from './undo.ts';
 import { api, logoKey, signsIn, urlEditable, type Model, type ProviderKind, type ProviderStatus, type RouteMode, type TeamAccount, type Use } from './api.ts';
 import { OrderChoice, TopLabel, useSubscriptionOrder } from './SubscriptionOrder.tsx';
-import { DragList, RankMark } from './DragList.tsx';
+import { SubChips } from './SubChips.tsx';
 import { roomOf } from './suborder.ts';
-import { KIND_INFO, UsageBars, WinBars, resetText } from './dialogs.tsx';
+import { KIND_INFO, OneBar, claudeWins, resetText } from './dialogs.tsx';
 import { ProviderCard } from './ProviderCard.tsx';
 import { ProviderWizard } from './ProviderWizard.tsx';
 import { Logo } from './Logo.tsx';
@@ -145,13 +146,26 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
     document.addEventListener('pointerdown', away, true);
     return () => document.removeEventListener('pointerdown', away, true);
   }, [picker]);
+  const [emailFor, setEmailFor] = useState<string | null>(null);
   const [keyFor, setKeyFor] = useState<string | null>(null);
   const [keyValue, setKeyValue] = useState('');
   const [edit, setEdit] = useState<{ id: string; name: string; baseUrl: string; key: string; keyless: boolean; models: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [mode, setMode] = useState<RouteMode>('balanced');
-  // The vendor shown on the right; kept on this device.
-  const [picked, setPicked] = useState<string | null>(() => localStorage.getItem('models-vendor'));
+  // The vendor sections folded on this device (their title toggles them).
+  const [folded, setFolded] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('models-folded') ?? '[]');
+    } catch {
+      return [];
+    }
+  });
+  const fold = (id: string) =>
+    setFolded((l) => {
+      const next = l.includes(id) ? l.filter((x) => x !== id) : [...l, id];
+      localStorage.setItem('models-folded', JSON.stringify(next));
+      return next;
+    });
   const admin = amAdmin();
   const me = myId();
 
@@ -205,52 +219,13 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
     ...byVendor(others).map(({ vendor, providers: list }) => ({ id: vendor.id, label: tr(vendor.label), ready: list.some((p) => p.ready), list })),
   ]);
   const fail = (e: unknown) => setError((e as Error).message);
-  // The subscription order lives in the provider list: the vendors with a ready subscription first, in the order
-  // Automatic tries them (dragged there), then the rest, which run only when picked.
+  // The vendors with a ready subscription first, in the order Automatic tries them (the chips on top), then the rest,
+  // which run only when picked.
   const order = useSubscriptionOrder({ providers, claudeReady: usable.length > 0, rev: providers, claudeRoom, onSaved, onError: fail });
   const vendorOfSub = (id: string) => (id === 'claude' ? 'claude' : (() => { const p = providers.find((x) => x.id === id); return p ? vendorOf(p.kind, p.agent) : null; })());
   const ordered = order.ready.length > 1;
   const ranked: string[] = ordered ? [...new Set(order.shown.map(vendorOfSub))].filter((v): v is NonNullable<typeof v> => !!v && unordered.some((x) => x.id === v)) : [];
   const sections: Shown[] = [...ranked.map((v) => unordered.find((x) => x.id === v)!), ...unordered.filter((x) => !ranked.includes(x.id))];
-  const rest = sections.slice(ranked.length);
-  /** A dragged vendor order back to subscription ids: each vendor's subscriptions keep their order among themselves. */
-  const reorderVendors = (vendors: string[]) => order.reorder(vendors.flatMap((v) => order.ready.filter((id) => vendorOfSub(id) === v)));
-  const sel = sections.find((x) => x.id === picked) ?? sections[0] ?? null;
-  /** A vendor in the list; `place`: its place in the subscription order (numbered, dragged), none for the rest. */
-  const vendorItem = (sec: Shown, place?: number) => {
-    const st = vendorStatus(sec);
-    const logo = sec.id === 'claude' ? 'claude' : logoKey(sec.list[0]);
-    const on = sec.id === sel?.id;
-    const tip = place ? `${sec.label} · ${st.tip} · ${order.auto ? tr('Most room left: the order follows the usage left') : tr('Drag to reorder · ⌥↑ ⌥↓')} · J/K` : `${sec.label} · ${st.tip} · J/K`;
-    return (
-      <Chip key={sec.id} tab on={on} className={`mside-item ${place ? 'ranked' : ''}`} data-vendor={sec.id} aria-controls="mpane" aria-label={place ? `${place}. ${sec.label}` : sec.label} data-tip={tip} onClick={() => pickVendor(sec.id)}>
-        {place ? <RankMark n={place} auto={order.auto} /> : null}
-        <Logo kind={logo} size={15} />
-        <span className="mside-name">{sec.label}</span>
-        {st.off > 0 && <Dot tone="bad" size="sm" label={tr('{n} limited or not ready', { n: st.off })} />}
-        <span className="mside-n">{st.n}</span>
-      </Chip>
-    );
-  };
-  const pickVendor = (id: string) => (setPicked(id), localStorage.setItem('models-vendor', id));
-  const stepVendor = (d: number) => {
-    if (!sections.length) return;
-    const i = sel ? sections.indexOf(sel) : -1;
-    const next = sections[Math.max(0, Math.min(sections.length - 1, i + d))];
-    pickVendor(next.id);
-    requestAnimationFrame(() => document.querySelector<HTMLElement>(`.mside [data-vendor="${next.id}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
-  };
-  /** A vendor's line in the list: how many accounts or providers, and how many of them are limited or not ready. */
-  const vendorStatus = (sec: Shown) => {
-    const claude = sec.id === 'claude';
-    const all = accounts ?? [];
-    const n = claude ? all.length : sec.list.length;
-    const off = claude
-      ? all.filter((a) => a.expired || !a.hasToken || a.problem || a.limitedUntil || a.capped).length
-      : sec.list.filter((p) => !p.ready || providerLimit(p) || providerGroups(p.usage).some((g) => g.limited)).length;
-    const count = claude ? (n === 1 ? tr('1 account') : tr('{n} accounts', { n })) : n === 1 ? tr('1 provider') : tr('{n} providers', { n });
-    return { n, off, tip: off ? `${count} · ${tr('{n} limited or not ready', { n: off })}` : count };
-  };
   const current = use ?? cached.use;
   const providersChanged = () => (loadProviders(), void refreshModels());
   const reorder = (id: string, delta: number) => {
@@ -309,8 +284,9 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
       .finally(() => setBusy(false));
   };
 
+  const googleLogin = useAntigravitySignIn(providersChanged);
   useKeys((e) => {
-    if (adding || addKind) return false;
+    if (adding || addKind || emailFor || googleLogin.dialog) return false;
     // An open ⋯ menu takes its own Esc (RowMenu); the page stays.
     if (e.key === 'Escape' && rowMenuOpen()) return false;
     if (e.key === 'Escape') return (typing() ? (document.activeElement as HTMLElement).blur() : onClose(), true);
@@ -320,9 +296,6 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
     if (e.key === 'm') return (setPicker(true), true);
     if (e.key === 'o') return (order.toggle(), true);
     if (e.key === 'r') return (load(true), true);
-    if (picker) return false;
-    if (e.key === 'j' || e.key === 'ArrowDown') return (stepVendor(1), true);
-    if (e.key === 'k' || e.key === 'ArrowUp') return (stepVendor(-1), true);
     return false;
   });
 
@@ -362,10 +335,10 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
         logo={<Logo kind="claude" />}
         name={a.name}
         badges={st ? <Badge tone={st.tone || undefined}>{st.text}</Badge> : a.mayUse ? <Badge tone="ok">{tr('Ready')}</Badge> : null}
-        sub={[a.org, a.plan, a.cap ? tr('Usage cap ({cap})', { cap: capText(a.cap) }) : ''].filter(Boolean).join(' · ')}
+        sub={[a.email !== a.name ? a.email : null, a.org, a.plan, a.cap ? tr('Usage cap ({cap})', { cap: capText(a.cap) }) : ''].filter(Boolean).join(' · ')}
         note={a.problem ?? (a.mayUse && !a.usage && a.hasToken ? tr('not checked yet') : undefined)}
         noteBad={!!a.problem}
-        bars={a.mayUse && !a.problem && a.usage ? <UsageBars usage={a.usage} /> : undefined}
+        bars={a.mayUse && !a.problem && a.usage ? <OneBar wins={claudeWins(a.usage)} /> : undefined}
         items={items}
       >
         {capFor === a.id && <CapForm a={a} onCancel={() => setCapFor(null)} onSave={(cap) => saveCap(a, cap)} />}
@@ -374,7 +347,7 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
     );
   };
 
-  const signIn = (p: ProviderStatus) => onSignIn?.(p.signIn ? tr('{name}: sign in with {with}', { name: p.name, with: p.signIn }) : tr('{name}: sign in', { name: p.name }), () => api.providerLogin(p.id));
+  const signIn = (p: ProviderStatus) => p.kind === 'antigravity' ? googleLogin.start(p) : onSignIn?.(p.signIn ? tr('{name}: sign in with {with}', { name: p.name, with: p.signIn }) : tr('{name}: sign in', { name: p.name }), () => api.providerLogin(p.id));
 
   const providerRow = (p: ProviderStatus) => {
     const kindLabel = KIND_INFO.find((k) => k.kind === p.kind)?.label;
@@ -384,6 +357,7 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
     const st = providerState(p, limit);
     // The providers are shared by everyone of a server: only an admin edits or removes one; each person's key is their own.
     const items: Item[] = [
+      ...(!p.emailReported ? [{ label: tr('Account email'), run: () => setEmailFor(p.id) }] : []),
       // A provider with a sign-in of its own (Codex, Antigravity): sign in with the person's own subscription, no key.
       ...(onSignIn && p.loginCommand && signsIn(p) ? [{ label: p.ready ? tr('Sign in again') : p.signIn ? tr('Sign in with {with}', { with: p.signIn }) : tr('Sign in'), run: () => signIn(p) }] : []),
       ...(admin ? [{ label: tr('Edit'), run: () => setEdit({ id: p.id, name: p.name, baseUrl: p.baseUrl ?? '', key: p.key ?? '', keyless: !!p.keyless, models: p.models.join(' ') }) }] : []),
@@ -404,12 +378,13 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
             {groups.length > 1 && groups.filter((g) => g.limited).map((g) => <Badge key={g.group} tone="bad">{g.group} · {g.limitedUntil ? tr('Limited · {reset}', { reset: resetText(g.limitedUntil) }) : tr('Limited')}</Badge>)}
           </>
         }
-        sub={p.name !== kindLabel && kindLabel ? tr(kindLabel) : undefined}
+        sub={[p.email, p.name !== kindLabel && kindLabel ? tr(kindLabel) : ''].filter(Boolean).join(' · ')}
         note={statusLine}
         noteBad={!p.ready}
-        bars={p.ready ? <WinBars wins={providerWins(p.usage)} /> : undefined}
+        bars={p.ready ? <OneBar wins={providerWins(p.usage)} /> : undefined}
         items={items}
       >
+        {emailFor === p.id && <ProviderEmailForm provider={p} onClose={() => setEmailFor(null)} onSaved={providersChanged} />}
         {keyFor === p.id && (
           <div className="mrow-form team-keyform">
             <input
@@ -480,7 +455,7 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
     <Surface onClose={onClose} className="acct-dialog models-page pcards-page">
       {/* The head like T3 Code's provider settings: title and what the page does on the left, Refresh and the one
           primary action, Add provider (A), on the right; it wraps under the text on a narrow window. */}
-      <SetTitle title={tr('AI models')} sub={tr('New tasks run on the account or provider you pick.')}>
+      <SetTitle title={tr('AI models')}>
         <span className="pcards-head-acts">
           <Button variant="ghost" size="sm" className={loading ? 'busy' : undefined} icon={loading ? <span className="spin sm" /> : <I.refresh />} onClick={() => !loading && load(true)} tip={tr('Check the usage again · R')}>
             {tr('Refresh')}
@@ -522,9 +497,10 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
         )}
         {ordered && (
           <div className="mtop-line">
-            <TopLabel label={tr('Priority of usage of subscriptions')} info={order.auto ? tr('Automatic starts on the subscription with the most usage left, and at a limit the one with the most left takes over. The list below shows the order now. Pay-per-use providers and local models only run when you pick them.') : tr('Automatic starts on the first subscription with room, and at a limit the next one takes over. Drag the providers in the list below to change the order (or ⌥↑ ⌥↓). Pay-per-use providers and local models only run when you pick them.')} />
-            <span className="mtop-ctl">
+            <TopLabel label={tr('Priority of usage of subscriptions')} info={order.auto ? tr('Automatic picks among these, and when one runs out the next takes over: the one with the most usage left (your order breaks ties). Pay-per-use providers and local models only run when you pick them.') : tr('Automatic picks among these, and when one runs out the next takes over: the first one in this order with room. Pay-per-use providers and local models only run when you pick them.')} />
+            <span className="mtop-ctl mtop-stack">
               <OrderChoice value={order.fb.by} onChange={order.pick} />
+              <SubChips ids={order.shown} auto={order.auto} providers={providers} room={order.roomFor} onOrder={order.reorder} />
             </span>
           </div>
         )}
@@ -537,50 +513,42 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
           <div className="mrow skel"><span className="skel-line w40" /></div>
         </div>
       )}
-      {sel && (
-        <div className="msplit">
-          <div className="mside-col">
-          {ranked.length > 0 && (
-            <div className="mside-cap" data-tip={order.auto ? tr('Automatic starts on the subscription with the most usage left. Switch to Your order above to set the order yourself.') : tr('Automatic starts on number 1, and at a limit the next one takes over. Drag a provider, or ⌥↑ ⌥↓.')}>
-              <span>{order.auto ? tr('Sorted by usage left: the most first') : tr('Drag the providers into your preferred priority of usage')}</span>
-            </div>
-          )}
-          <div className="mside" role="tablist" aria-label={tr('AI providers')} aria-orientation="vertical">
-            {ranked.length > 0 && (
-              <DragList
-                ids={ranked}
-                auto={order.auto}
-                onOrder={reorderVendors}
-                label={tr('Priority of usage of subscriptions')}
-                className="mside-ranked"
-                render={(id, place) => vendorItem(sections.find((x) => x.id === id)!, place)}
-              />
-            )}
-            {ranked.length > 0 && rest.length > 0 && <div className="mside-sep">{tr('Only when you pick them')}</div>}
-            {rest.map((sec) => vendorItem(sec))}
-          </div>
-          </div>
-          <div className="mpane" id="mpane" role="tabpanel" aria-label={sel.label}>
-            {sel.id === 'claude' ? (
-              <div className="pcards">
-                <div className="acct-section pcards-vendor">
-                  <span>
-                    Claude <span className="muted">· {tr('tasks use the first account with room')}</span>
+      {sections.length > 0 && (
+        <div className="mlist">
+          {sections.map((sec) => {
+            const claude = sec.id === 'claude';
+            const shut = folded.includes(sec.id);
+            const count = claude ? (accounts ?? []).length : sec.list.length;
+            return (
+              <div key={sec.id} className={`pcards ${shut ? 'folded' : ''}`}>
+                <button /* design-lint: allow a section title that folds its section, like the To-dos lanes */ type="button" className="acct-section pcards-vendor" aria-expanded={!shut} aria-controls={`mcards-${sec.id}`} onClick={() => fold(sec.id)} data-tip={tr('Fold')}>
+                  <span className="pcards-chev">
+                    <I.chevronDown />
                   </span>
-                </div>
-                <div className="mcards">
-                  {usable.map((a, i) => accountRow(a, i))}
-                  {notShared.map((a) => accountRow(a, -1))}
-                </div>
+                  <Logo kind={claude ? 'claude' : logoKey(sec.list[0])} size={18} />
+                  <span>
+                    {sec.label}
+                    {claude && !shut ? <span className="muted"> · {tr('tasks use the first account with room')}</span> : null}
+                    {shut ? <span className="muted"> · {count}</span> : null}
+                  </span>
+                </button>
+                {!shut && (
+                  <>
+                    <div className="mcards" id={`mcards-${sec.id}`}>
+                      {claude ? (
+                        <>
+                          {usable.map((a, i) => accountRow(a, i))}
+                          {notShared.map((a) => accountRow(a, -1))}
+                        </>
+                      ) : (
+                        sec.list.map(providerRow)
+                      )}
+                    </div>
+                  </>
+                )}
               </div>
-            ) : (
-              <div className="pcards">
-                <div className="acct-section pcards-vendor">{sel.label}</div>
-                <div className="mcards">{sel.list.map(providerRow)}</div>
-                {sel.list.some((p) => p.kind === 'openrouter') && <p className="acct-note">{tr("Hosted open models run on other companies' servers. Keep customer data out of tasks on them.")}</p>}
-              </div>
-            )}
-          </div>
+            );
+          })}
         </div>
       )}
       {accounts && !sections.length && (
@@ -606,6 +574,7 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
 
 
       {/* The wizard opens as its own dialog over the page, also inside Settings (not at the page's end). */}
+      {googleLogin.dialog}
       {addKind && (
         <Embedded.Provider value={false}>
           <ProviderWizard
@@ -624,7 +593,6 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
           <span className="hint-item"><kbd>A</kbd> {tr('add')}</span>
           <span className="hint-item"><kbd>M</kbd> {tr('default')}</span>
           <span className="hint-item"><kbd>O</kbd> {tr('next subscription')}</span>
-          <span className="hint-item"><kbd>J</kbd><kbd>K</kbd> {tr('provider')}</span>
         </span>
         <span className="mrow-fill" />
         <CloseButton onClose={onClose} />

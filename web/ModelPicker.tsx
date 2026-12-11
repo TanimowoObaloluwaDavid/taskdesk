@@ -203,7 +203,7 @@ export function ModelPicker({
             <span className="mp-rail-sep" />
             {shownProviders.map((p) => (
               <Btn key={p.id} className={`mp-rail-btn${tab === p.id && !q ? ' sel' : ''}${p.ready === false ? ' off' : ''}`} aria-pressed={tab === p.id}
-                data-tip={p.ready === false ? tr('{name}: Not ready. {msg}', { name: p.name, msg: p.status ?? '' }) : p.name}
+                data-tip={[p.ready === false ? tr('{name}: Not ready. {msg}', { name: p.name, msg: p.status ?? '' }) : p.name, p.email].filter(Boolean).join(' · ')}
                 onClick={() => { setQ(''); setTab(p.id); }} onKeyDown={(e) => railKey(e, rail.current, input.current)}>
                 <Logo kind={logoKey(p)} size={18} />
                 {tags.get(p.id) && <span className="mp-rail-tag">{tags.get(p.id)}</span>}
@@ -216,6 +216,7 @@ export function ModelPicker({
           </Btn>
         </div>
       )}
+      {tabProvider?.email && <div className="acct-sub">{tabProvider.email}</div>}
       <div className="mp-main">
         <div className="mp-listcol">
           <div className="mp-search">

@@ -159,5 +159,12 @@
   "Your to-dos": "Deine To-dos",
   "Nothing heard": "Nichts gehört",
   "Cancelled · the agent has the audio": "Abgebrochen · der Agent hat die Aufnahme",
-  "Transcribe again": "Erneut transkribieren"
+  "Stopped · not sent to the agent": "Gestoppt · nicht an den Agenten gesendet",
+  "Transcribe again": "Erneut transkribieren",
+  "Loading the chat": "Chat wird geladen",
+  "The chat did not load": "Der Chat ließ sich nicht laden",
+  "New in the preview": "Neu in der Vorschau",
+  "Open preview": "Vorschau öffnen",
+  "This file is on the server; ask the agent to open it in the preview.": "Diese Datei liegt auf dem Server. Bitte den Agenten, sie in der Vorschau zu öffnen.",
+  "Preview": "Vorschau"
 }

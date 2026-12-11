@@ -10,8 +10,9 @@ import { ModelPicker, optionsOf } from './ModelPicker.tsx';
 import { triggerDetail, validTraits, type Traits } from './modeloptions.ts';
 import { stickyTraits } from './modelpicker.ts';
 import { I } from './icons.tsx';
-import { DictationState, useDictation, useVoice, VoiceBar, VoiceMic, isVoiceKey } from './Voice.tsx';
+import { DictationState, useDictation, useVoice, VoiceBar, VoiceError, VoiceMic, isVoiceKey } from './Voice.tsx';
 import { around, dictate, insertAt, joinSaid, showBox, takeWorking } from './voicetext.ts';
+import type { Recording } from './voice.ts';
 import { folderName, tildify } from './md.tsx';
 import { PlacePicker, placeName, usePlaces } from './Places.tsx';
 import { myId } from './team.ts';
@@ -603,6 +604,7 @@ export function NewSession({ onCancel, onStart, error: startError, developer = t
                   });
                 }}
               />
+              <VoiceError voice={voice} />
               <div className="composer-bar">
                 <span className="bar-left">
                   <button type="button" className="icon-btn sm" onClick={files.pick} data-tip={tr('Attach files (or drop or paste them)')} aria-label={tr('Attach files')}>

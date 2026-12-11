@@ -50,8 +50,6 @@ function reasonOf({ url, online, status = null, mesh = false }) {
   return { kind: online ? 'unreachable' : 'offline' };
 }
 
-/** Said before a join on a Mac, where macOS may ask about the local network next (#1283; Info.plist has the reason too). */
-const LAN_NOTE = 'macOS may then ask whether Taskdesk may find devices on your local network: that is only needed when your server is on your own network (at home or in the office).';
 
 const TEXT = {
   connecting: { title: 'Connecting to Taskdesk…', body: '' },
@@ -101,8 +99,6 @@ function pageState({ url, reason, nextAt = null, attempt = 0, mac = true, privat
   const calm = Boolean(selfService && reason.kind === 'starting' && !changing && attempt < CALM_ATTEMPTS);
   // It says what runs: on a new computer the first start of the service takes longer (#1284).
   if (calm) body = L('The Taskdesk service on this computer is starting. The first start can take up to a minute.');
-  // The join on a Mac: macOS 15+ may show its local network alert right after it (#1283). Said before it comes.
-  if (mac && reason.kind === 'joining') body = `${body} ${L(LAN_NOTE)}`;
   // The check names the exact cause (no internet, DNS, Tailscale off, refused, …): it wins over the general text.
   if (net && net.verdict !== 'ok' && reason.kind !== 'error') {
     title = net.title;
@@ -160,7 +156,12 @@ function offlinePage(state) {
   [hidden] { display:none !important }
   html,body { height:100%; margin:0 }
   body { font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",sans-serif; background:var(--bg); color:var(--ink);
-    display:grid; place-items:center; -webkit-app-region:drag; user-select:none }
+    display:grid; place-items:center; user-select:none }
+  /* The window moves by its top strip only, never by the whole page (#1438): Electron keeps a page's drag region after
+     the window navigates on until the next page reports its own, and on the Mac (hidden title bar) a click into a drag
+     region moves the window instead of reaching the page. The whole start page as one drag region left the app's first
+     clicks dead while its page already showed. */
+  .drag { position:fixed; inset:0 0 auto 0; height:44px; -webkit-app-region:drag }
   /* Drawn in the first frame: the window shows on that frame (ready-to-show), so a card that faded in from opacity 0
      left an empty window whenever the next frames came late (#1284). It only settles into place. */
   .card { width:min(420px,86vw); text-align:center; animation:in .35s ease-out }
@@ -198,6 +199,7 @@ function offlinePage(state) {
   body[data-kind=connecting] button, body[data-kind=connecting] .host, body[data-kind=connecting] details { visibility:hidden }
   @media (prefers-reduced-motion: reduce) { .ring, .spin { animation:none !important } }
 </style></head><body>
+<div class="drag"></div>
 <div class="card" role="status" aria-live="polite">
   <div class="orb" aria-hidden="true"><div class="ring"></div><div class="ring"></div><div class="ring"></div><div class="dot"></div></div>
   <h1 id="t"></h1><p id="b"></p>
@@ -304,4 +306,4 @@ function wantsNetCheck(reason, mesh = false) {
   return Boolean(mesh && reason.kind === 'error' && [502, 503, 504].includes(reason.status));
 }
 
-module.exports = { LAN_NOTE, START_WATCH_MS, watchesStart, MESH_WAIT_MS, DRAW_MS, LIVE_MS, WATCH_MS, loadTimeout, afterLoad, wantsNetCheck, mayRetry, RETRY_URL, SERVER_URL, LOCAL_URL, CHANGE_URL, SETUP_URL, backoff, isLocal, reasonOf, pageState, offlinePage };
+module.exports = { START_WATCH_MS, watchesStart, MESH_WAIT_MS, DRAW_MS, LIVE_MS, WATCH_MS, loadTimeout, afterLoad, wantsNetCheck, mayRetry, RETRY_URL, SERVER_URL, LOCAL_URL, CHANGE_URL, SETUP_URL, backoff, isLocal, reasonOf, pageState, offlinePage };

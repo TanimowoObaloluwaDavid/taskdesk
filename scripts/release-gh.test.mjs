@@ -2,7 +2,7 @@
 // API paths (already in the shape the --jq filters give), so the skip paths run end to end without GitHub.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -45,11 +45,11 @@ function repo({ beta = true, betaHours = 30, regressions = [], desktopRuns = [{ 
   writeFileSync(fixture, JSON.stringify(f))
 }
 
-test('a night with a beta less than 20 h old makes none, and retries that beta\'s iPhone build', async () => {
+test('a night with a beta less than 20 h old makes none and leaves phones alone', async () => {
   repo({ betaHours: 5 })
   const p = await planNightly()
   assert.match(p.skip, /only 5 h old/)
-  assert.equal(p.ios.build, 2100)
+  assert.equal(p.ios, undefined)
   assert.equal(p.since, 'v0.3.3-beta.1')
 })
 
@@ -68,7 +68,7 @@ test('with no beta tag yet a skipped night submits nothing (never the stable\'s 
   repo({ beta: false })
   const p = await planNightly()
   assert.ok(p.skip)
-  assert.equal(p.ios, null)
+  assert.equal(p.ios, undefined)
 })
 
 // A commit's files as the contents API gives them.
@@ -106,7 +106,7 @@ test('a beta whose package.json is already a stable release is refused: merge th
 })
 
 /** The stable v0.3.2 on A, the beta v0.3.3-beta.1 on B with its iPhone build ios-b2120. */
-function betaToStable({ pkgAtB = '0.3.3', iosAtB = '0.3.3' } = {}) {
+function betaToStable({ pkgAtB = '0.3.3', iosAtB = '0.3.3', platforms = 'server,desktop,ios' } = {}) {
   writeFileSync(fixture, JSON.stringify({
     [`${R}/git/matching-refs/tags/?per_page=100`]: [
       { ref: 'refs/tags/v0.3.2', sha: sha('a'), type: 'commit' },
@@ -115,7 +115,8 @@ function betaToStable({ pkgAtB = '0.3.3', iosAtB = '0.3.3' } = {}) {
     ],
     [`${R}/commits/${sha('b')}`]: [{ sha: sha('b'), date: hoursAgo(80), subject: 'B' }],
     [`${R}/compare/${sha('a')}...${sha('b')}?per_page=100`]: [{ sha: sha('b'), subject: 'B' }],
-    [`${R}/releases/tags/v0.3.3-beta.1`]: { published_at: hoursAgo(80), assets: [] },
+    [`${R}/releases/tags/v0.3.3-beta.1`]: { published_at: hoursAgo(80), body: `iPhone build: 2120. Android: 0.3.2 (180).\nPlatforms: ${platforms}` },
+    [`${R}/releases/tags/v0.3.2`]: { body: 'iPhone build: 2100. Android: 0.3.2 (180).' },
     [`${R}/contents/package.json?ref=${sha('b')}`]: pkg(pkgAtB),
     [`${R}/contents/ios/project.yml?ref=${sha('b')}`]: yml(iosAtB),
   }))
@@ -130,10 +131,32 @@ test('a stable plan: the beta\'s commit and its iPhone build carry the release\'
 
 test('a stable plan whose iPhone build is another version fails before any tag (not in the App Store job)', async () => {
   betaToStable({ iosAtB: '0.3.2' })
-  await assert.rejects(planStable({ commit: sha('b') }), /iPhone build 2120 \(ios-b2120\) on v0\.3\.3-beta\.1 is version 0\.3\.2, not 0\.3\.3: the App Store takes only a build of 0\.3\.3/)
+  await assert.rejects(planStable({ commit: sha('b') }), /selected ios needs a build of 0\.3\.3 on this beta \(found 0\.3\.2\)/)
 })
 
 test('a stable plan never tags a commit whose package.json says another version', async () => {
   betaToStable({ pkgAtB: '0.3.2' })
   await assert.rejects(planStable({ commit: sha('b') }), /commit bbbbbbbb carries version 0\.3\.2 \(package\.json\), not 0\.3\.3/)
+})
+
+test('desktop stable keeps both previous stable phone builds and skips store jobs', async () => {
+  betaToStable({ iosAtB: '0.3.2', platforms: 'server,desktop' })
+  const p = await planStable({ commit: sha('b') })
+  assert.equal(p.ios, null)
+  assert.equal(p.android, null)
+  assert.deepEqual(p.channelPhones, { ios: { build: 2100 }, android: { versionName: '0.3.2', versionCode: 180 } })
+})
+
+test('an approved phone beta can reuse the commit of a desktop beta', async () => {
+  betaToStable({ platforms: 'server,desktop' })
+  const f = JSON.parse(readFileSync(fixture, 'utf8'))
+  f[`${R}/commits/master`] = f[`${R}/commits/${sha('b')}`]
+  f[`${R}/commits/${sha('b')}/check-runs?per_page=100`] = green
+  writeFileSync(fixture, JSON.stringify(f))
+  await assert.rejects(planBeta({ commit: sha('b') }), /already the beta/)
+  const p = await planBeta({ commit: sha('b'), platforms: 'ios' })
+  assert.equal(p.tag, 'v0.3.3-beta.2')
+  assert.equal(p.ios.build, 2120)
+  assert.equal(p.android, null)
+  assert.equal(p.channelPhones.android.versionCode, 180)
 })

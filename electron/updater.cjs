@@ -40,25 +40,17 @@ function channelFile(env = process.env, home = require('node:os').homedir()) {
 }
 
 /**
- * The channel the app updates on: TASKDESK_UPDATE_CHANNEL, else the channel file, else stable. With `write`, a missing
- * file is made with stable, so the channel shows and switches in Settings › Care.
+ * The channel the app updates on: TASKDESK_UPDATE_CHANNEL, else the channel file, else stable. It never writes: a
+ * stable file written before the first update check (firstChannel) would keep a new Beta install on stable (#1203).
  */
-function updateChannel({ env = process.env, file = channelFile(env), fsx = fs, write = false } = {}) {
+function updateChannel({ env = process.env, file = channelFile(env), fsx = fs } = {}) {
   const fromEnv = channelOf(env.TASKDESK_UPDATE_CHANNEL);
   if (fromEnv) return fromEnv;
   let text = null;
   try {
     text = fsx.readFileSync(file, 'utf8');
   } catch {}
-  const c = channelOf(text);
-  if (c) return c;
-  if (text === null && write) {
-    try {
-      fsx.mkdirSync(path.dirname(file), { recursive: true });
-      fsx.writeFileSync(file, 'stable\n');
-    } catch {}
-  }
-  return 'stable';
+  return channelOf(text) || 'stable';
 }
 
 /**
@@ -252,7 +244,7 @@ function pickRelease(releases, current, repo = REPO) {
 // signed by the same Developer ID and swaps the app at the next start (or at once with Update Now). The service the app
 // carries (electron/localservice.cjs) updates with it. An unsigned app (a local build) cannot update: 'error'.
 // The earlier releases were one universal app (Taskdesk-darwin-universal.zip, RELEASES.json) and the apps installed from
-// them look for exactly these two names: the release keeps publishing them until 2027-03-09 (LEGACY_UNIVERSAL_UNTIL in
+// them look for exactly these two names: the release keeps publishing them until 2026-12-20 (LEGACY_UNIVERSAL_UNTIL in
 // scripts/mac-sign.mjs); the app inside already updates into its own architecture's zip.
 const MAC_ZIP = 'Taskdesk-darwin-universal.zip';
 const MAC_FEED = 'RELEASES.json';
