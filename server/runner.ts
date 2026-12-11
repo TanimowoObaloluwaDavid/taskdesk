@@ -47,7 +47,7 @@ import { computerCua, computerPlatform, execOnMac, liveComputerPlatform, macAway
 import { CUA_CONNECTORS, CUA_OFF_TOOLS, CUA_SERVER_NAMES, localCuaReady } from './computercua.ts';
 import { cuaPermissions } from './macperms.ts';
 import { computerUseOn } from '../web/features.ts';
-import { claudeRun } from '../web/modeloptions.ts';
+import { claudeRun, reasoningOf } from '../web/modeloptions.ts';
 import { CLOSE_WAIT_MS, clearClosing, closingNote, closingNow, continueNote, markClosing, parseWips, touchedOf, wipAllScript, wipLines, type WipAt } from './closing.ts';
 import { browserExpected, browserFor, browserReady, macOnline, onHandBack, profileFor, sensitiveAfterTurn, setCallingTask } from './browser.ts';
 import { MCP_TOKEN_HEADER, issuedMcpToken, mcpTokenFor, personHome, restoreMcpToken } from './authz.ts';
@@ -78,7 +78,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { Acp, Updates, agyBin, allowPermission, googleModels, bridgeServer, rejectPermission, type AcpChild } from './antigravity.ts';
 import { agentSpec, antigravityModel, fullAccessCalls, modelCall, readOnlyCalls, resumeWay, sessionModels, traitCalls, withConfig, withInstructions, type AcpAgentSpec, type AcpCall, type AcpSession } from './acpagents.ts';
 import { acpSpawn, remember } from './acpprobe.ts';
-import { type Provider, KINDS, accountOf, agentKeyEnv, codexAccountEnv, agyRun, needsKey, providerStatus, tierModelsFor, claudeEnv, claudeSettings, codexBin, codexCli, elsewhereProblem, engineOf, getProvider, listProviders, ownerSession, portableSession, readKey, readKeyFor } from './providers.ts';
+import { type Provider, KINDS, accountOf, agentKeyEnv, codexAccountEnv, agyRun, needsKey, providerStatus, providerModels, tierModelsFor, claudeEnv, claudeSettings, codexBin, codexCli, elsewhereProblem, engineOf, getProvider, listProviders, ownerSession, portableSession, readKey, readKeyFor } from './providers.ts';
 import { LimitBook, byRoom, quotaText, resetsIn, roomOf, sameKindFirst, signedOutError } from './fallback.ts';
 import { looksReady, smallAskProvider, subscriptionOf, subscriptionsFor } from './modelready.ts';
 import {
@@ -2100,7 +2100,12 @@ async function codexTurn(task: Task, run: Run, provider: Provider, message: stri
   // The person's picks of the model's options (web/modeloptions.ts codexOptions): reasoning level and service tier.
   // Plain words only: the SDK puts the level into a `--config` argument as it is.
   const pick = (v: unknown) => (typeof v === 'string' && /^[a-z][a-z0-9_-]{0,39}$/i.test(v) ? v : undefined);
-  const reasoningEffort = pick(task.traits?.reasoningEffort);
+  let reasoningEffort = pick(task.traits?.reasoningEffort);
+  if (!reasoningEffort) {
+    const models = await providerModels(provider, task.owner);
+    const reasoning = reasoningOf(models.find(m => m.id === (task.model || ''))?.options ?? []);
+    if (reasoning?.type === 'select') reasoningEffort = pick(reasoning.options.find(o => o.isDefault)?.id);
+  }
   const serviceTier = pick(task.traits?.serviceTier);
   const codex = codexClient(task, provider, {
     ...(shared ? {} : { developer_instructions: instructions }),

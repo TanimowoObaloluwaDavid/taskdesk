@@ -1024,10 +1024,11 @@ export async function providerModels(p: Provider, person?: string | null): Promi
     if (p.kind === 'claude') return claudeOptions(id);
     if (p.kind === 'antigravity' && id === agyList?.current) return agyList.options;
     if (p.kind === 'acp') return DEMO ? demoAcpOptions(id) : learnedOptions(learnedAll(person), p.agent ?? '', id);
-    const listed = codexListed.find((m) => m.id === id);
+    const listed = codexListed.find((m) => id ? m.id === id : m.isDefault);
     return listed ? codexOptions(listed) : undefined;
   };
   if (defaultId && p.kind === 'openrouter' && !ids.includes(defaultId)) ids.unshift(defaultId);
+  if (p.kind === 'codex' && codexListed.some(m => m.isDefault)) ids.unshift('');
   const models = [...new Set(ids)].map((id): Model => {
     const resolved = id || cliDefault || '';
     const listed = codexListed.find((m) => m.id === resolved);

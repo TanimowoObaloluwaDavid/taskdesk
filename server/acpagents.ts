@@ -13,7 +13,7 @@
 // On a shared server each agent runs as the task's owner through the run-as wrapper's mode `acp-<id>`, which starts
 // exactly `system` (root-owned, installed by scripts/install-acp-agent.sh from deploy/acp-agents.json); never a path
 // the service or a person gives. Pure, no imports with side effects. Tests: acpagents.test.ts.
-import type { OptionChoice, OptionDescriptor, Traits } from '../web/modeloptions.ts';
+import { preferMedium, reasoningOf, type OptionChoice, type OptionDescriptor, type Traits } from '../web/modeloptions.ts';
 
 export type AcpVendor = 'google' | 'amazon' | 'meta' | 'cursor' | 'github' | 'alibaba' | 'open';
 
@@ -285,7 +285,7 @@ export function sessionOptions(s: AcpSession, spec?: Pick<AcpAgentSpec, 'fullAcc
     }
     if (out.length >= MAX_OPTIONS) break;
   }
-  return out;
+  return out.map(preferMedium);
 }
 
 // ---- Model, picks and full access → requests ----
@@ -328,11 +328,13 @@ function takes(o: AcpConfigOption, v: unknown): v is string | boolean {
 
 /** The task's picks as set_config_option calls: only options the live session has, only values it lists, only changes. */
 export function traitCalls(s: AcpSession, sessionId: string, traits: Traits | undefined, spec?: Pick<AcpAgentSpec, 'fullAccess' | 'fullAccessModes'>): AcpCall[] {
+  const reasoning = reasoningOf(sessionOptions(s, spec));
+  const recommended = reasoning?.type === 'select' ? reasoning.options.find(o => o.isDefault)?.id : undefined;
   const calls: AcpCall[] = [];
   const mine = owned(s, spec);
   for (const o of s.configOptions ?? []) {
     if (!okId(o.id) || isModel(o) || o.category === 'model' || mine.has(o.id)) continue;
-    const v = traits?.[o.id];
+    const v = traits?.[o.id] ?? (reasoning?.id === o.id ? recommended : undefined);
     if (v === undefined || !takes(o, v) || o.currentValue === v) continue;
     calls.push({ method: 'session/set_config_option', params: { sessionId, configId: o.id, value: v } });
   }
@@ -412,5 +414,5 @@ export function learn(learned: Learned, agent: string, s: AcpSession, model: str
 export function learnedOptions(learned: Learned, agent: string, model: string): OptionDescriptor[] | undefined {
   const a = learned[agent];
   if (!a) return undefined;
-  return a.options[model] ?? (a.current ? a.options[a.current] : undefined) ?? a.options[''];
+  return (a.options[model] ?? (a.current ? a.options[a.current] : undefined) ?? a.options[''])?.map(preferMedium);
 }
