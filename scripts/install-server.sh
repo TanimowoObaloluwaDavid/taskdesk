@@ -662,6 +662,10 @@ if [ "$MP" = 1 ] || { [ -z "$MP" ] && [ -f "$DROPIN" ]; }; then
   TASK_TMP=/var/lib/taskdesk-tmp
   install -d -m 0700 -o root -g root "$TASK_TMP"
   RW="$RW $TASK_TMP"
+  # Other sign-ins of Antigravity (the wrapper's --account): one root-owned folder per person, each sign-in the person's own.
+  ACCOUNTS=/var/lib/taskdesk-accounts
+  install -d -m 0711 -o root -g root "$ACCOUNTS"
+  RW="$RW $ACCOUNTS"
   install -d -m 0755 "$(dirname "$DROPIN")"
   cat >"$DROPIN.new" <<CONF
 # Written by Taskdesk's install-server.sh (TASKDESK_MULTIPLAYER=1). Agents run as each person's td-* user through
