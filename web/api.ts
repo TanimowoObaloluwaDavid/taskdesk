@@ -275,7 +275,7 @@ export type ProviderStatus = {
  *  (device), a command the person runs in the app terminal (terminal), or an API key typed into a field (key). */
 export type LoginMethod = { id: string; label: string; kind: 'terminal' | 'key' | 'browser' | 'device'; command?: string; keyName?: string; hint?: string; link?: string; /** The link came from the agent itself (ACP authMethods). */ linkFromAgent?: boolean };
 /** One entry of the add-provider wizard's list (server/providers.ts providerCatalog). */
-export type CatalogEntry = { kind: ProviderKind; agent?: string; label: string; hint: string; vendor?: string; docs?: string; installed?: boolean; install?: string; multi: boolean };
+export type CatalogEntry = { kind: ProviderKind; agent?: string; label: string; hint: string; vendor?: string; docs?: string; installed?: boolean; install?: string; multi: boolean; account?: boolean };
 export type ProviderCatalog = { entries: CatalogEntry[]; admin: boolean; canEdit: boolean; server: boolean; shared: boolean };
 /** The provider signs in with an account of its own (Codex: ChatGPT, Antigravity: Google). Older servers: by kind. */
 export const signsIn = (p: Pick<ProviderStatus, 'kind' | 'signIn'>) => !!p.signIn || p.kind === 'codex' || p.kind === 'antigravity' || p.kind === 'acp';
@@ -690,8 +690,9 @@ const rawApi = {
   editCardTodo: (id: string, index: number, fields: Omit<TodoFields, 'notes' | 'taskId' | 'done'>) => call<{ ok: boolean }>('POST', `/api/tasks/${id}/todo`, { index, ...fields }),
   /** The to-do list: own to-dos (with due date, reminders, group) and the groups. */
   // The Inbox (server/inbox.ts, docs/inbox.md): the person's page and the conversations' sessions use the same calls.
-  inbox: () => call<{ sources: InboxSource[]; threads: (InboxThread & { count: number })[]; auto?: InboxAuto; rules?: string }>('GET', '/api/inbox'),
+  inbox: () => call<{ sources: InboxSource[]; threads: (InboxThread & { count: number })[]; auto?: InboxAuto; rules?: string; splits?: import('./inboxsplits.ts').InboxSplit[] | null }>('GET', '/api/inbox'),
   inboxSetRules: (rules: string) => call<{ rules: string }>('POST', '/api/inbox/rules', { rules }),
+  inboxSetSplits: (splits: import('./inboxsplits.ts').InboxSplit[] | null) => call<{ splits: import('./inboxsplits.ts').InboxSplit[] | null }>('POST', '/api/inbox/splits', { splits }),
   inboxSetAuto: (fields: { on?: boolean; provider?: string; model?: string }) => call<InboxAuto>('POST', '/api/inbox/auto', fields),
   inboxResearch: (threadId: string) => call<{ task: string | null }>('POST', `/api/inbox/threads/${threadId}/research`),
   inboxSession: (threadId: string) => call<{ task: string }>('POST', `/api/inbox/threads/${threadId}/session`),

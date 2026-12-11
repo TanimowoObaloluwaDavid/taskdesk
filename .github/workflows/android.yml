@@ -19,6 +19,7 @@ on:
       - 'scripts/onepassword-sdk-*.sh'
       - 'web/view.cases.json'
       - 'web/connection.cases.json'
+      - 'web/issues.cases.json'
       - 'web/plan.cases.json'
       - 'web/quote.cases.json'
       - 'web/voicebubble.cases.json'

@@ -2426,7 +2426,14 @@ enum RemindTime {
             let num = body.prefix { $0.isNumber || $0 == "." }
             let unit = body.dropFirst(num.count).trimmingCharacters(in: .whitespaces)
             let secs: Double? = switch unit { case "w": 7 * 86_400; case "d": 86_400; case "h": 3_600; case "m", "min": 60; default: nil }
-            if let n = Double(num), n > 0, let secs { return now.timeIntervalSince1970 * 1000 + n * secs * 1000 }
+            if let n = Double(num), n > 0, let secs {
+                // Whole days or weeks land at 9:00 that day (web/when.ts remindAtOf); minutes and hours from now.
+                if (unit == "d" || unit == "w"), n == n.rounded(),
+                   let nine = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: now.addingTimeInterval(n * secs)) {
+                    return nine.timeIntervalSince1970 * 1000
+                }
+                return now.timeIntervalSince1970 * 1000 + n * secs * 1000
+            }
             return nil
         }
         let iso = ISO8601DateFormatter()

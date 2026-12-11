@@ -6,7 +6,7 @@
 import { execFileSync } from 'node:child_process'
 import {
   betaVersion, buildTags, ciState, compareVersions, hoursSince, isGreen, newestBeta, newestStable, nextBetaNumber,
-  desktopProblem, marketingVersionOf, notesFromCommits, versionGap, versionLabel, parseVersion, pickBuild, nightlyCi, pickNightly, pickStableBeta, releaseTags, retagAfterStable, unreleasedEntries,
+  desktopProblem, marketingVersionOf, notesFromCommits, thanksLines, versionGap, versionLabel, parseVersion, pickBuild, nightlyCi, pickNightly, pickStableBeta, releaseTags, retagAfterStable, unreleasedEntries,
 } from './release-lib.mjs'
 
 export const REPO = process.env.GITHUB_REPOSITORY || 'taskdeskdev/taskdesk'
@@ -62,7 +62,7 @@ export const branchCommits = (n = 60) =>
 /** The commits in `head` that are not in `base`, oldest first ({ sha, subject }). Without base: none. */
 export function commitsBetween(base, head) {
   if (!base || base === head) return []
-  return gh(`repos/${REPO}/compare/${base}...${head}?per_page=100`, { paginate: true, jq: '.commits[] | {sha, subject: (.commit.message | split("\n")[0])}' }) ?? []
+  return gh(`repos/${REPO}/compare/${base}...${head}?per_page=100`, { paginate: true, jq: '.commits[] | {sha, login: (.author.login // ""), subject: (.commit.message | split("\n")[0])}' }) ?? []
 }
 
 const checkRuns = (sha) => gh(`repos/${REPO}/commits/${sha}/check-runs?per_page=100`, { jq: '.check_runs[] | {name, status, conclusion, started_at}' }) ?? []
@@ -210,8 +210,8 @@ export const filesBetween = (base, head) => base ? (gh(`repos/${REPO}/compare/${
  * The nightly beta (promote.yml on schedule): the plan of planBeta for the commit pickNightly chooses, or
  * { to: 'beta', skip: <reason>, ios } when nothing qualifies tonight; `ios` is then the current beta's iPhone build, so
  * the iPhone job submits it to Apple's review again when an earlier night found another build in review.
- * `releaseToken`: whether the workflow has RELEASE_TOKEN (without it GitHub refuses a tag on a commit whose workflow
- * files differ from master's).
+ * `releaseToken`: whether the workflow has a release token, the release app or RELEASE_TOKEN (without one GitHub refuses
+ * a tag on a commit whose workflow files differ from master's; docs/RELEASING.md, "Release token").
  */
 export async function planNightly({ releaseToken = true } = {}) {
   const tags = allTags()
@@ -236,9 +236,9 @@ export async function planNightly({ releaseToken = true } = {}) {
     regressions,
     filesSince: (sha) => filesBetween(lastSha, sha),
     lastBetaHours: last ? hoursSince(releaseDate(last.tag, lastSha)) : null,
-    // Without RELEASE_TOKEN GitHub refuses a tag on a commit whose workflow files differ from master's.
+    // Without a release token GitHub refuses a tag on a commit whose workflow files differ from master's.
     tagOk: (sha) => releaseToken || !(gh(`repos/${REPO}/compare/${sha}...${head.sha}`, { jq: '.files[]?.filename | tojson' }) ?? []).some((f) => f.startsWith('.github/workflows/'))
-      || `${sha.slice(0, 8)} has other workflow files than ${BRANCH}, and without the secret RELEASE_TOKEN GitHub refuses its tag`,
+      || `${sha.slice(0, 8)} has other workflow files than ${BRANCH}, and without a release token (the release app or the secret RELEASE_TOKEN) GitHub refuses its tag`,
   })
   if (r.skip) return skip(r.skip)
   let p
@@ -299,7 +299,7 @@ export async function planBeta({ commit, olderDesktop = false } = {}) {
   if (builds.desktop && builds.desktop.sha !== target.sha) warnings.push(`older_desktop: the desktop build ${builds.desktop.tag} is from ${builds.desktop.sha.slice(0, 8)}, before this commit.`)
   return {
     to: 'beta', sha: target.sha, subject: target.subject, date: target.date, ci: target.ci, version, tag, prerelease: true,
-    since: last?.tag ?? newestStable(names)?.tag ?? null, commits, notes: notesFromCommits(commits.map((c) => c.subject)), ...builds, warnings,
+    since: last?.tag ?? newestStable(names)?.tag ?? null, commits, notes: `${notesFromCommits(commits.map((c) => c.subject))}\n\n${thanksLines(commits.map((c) => c.login))}`, ...builds, warnings,
   }
 }
 
@@ -363,7 +363,7 @@ export async function planStable({ commit, olderDesktop = false } = {}) {
   return {
     to: 'stable', sha, subject: c?.subject, date: c?.date, version: beta.version, tag, prerelease: false, beta: beta.tag, retag,
     since: stable?.tag ?? null, commits, changelog: entries,
-    notes: entries.length ? entries.join('\n') : notesFromCommits(commits.map((x) => x.subject)), ...builds, warnings,
+    notes: `${entries.length ? entries.join('\n') : notesFromCommits(commits.map((x) => x.subject))}\n\n${thanksLines(commits.map((x) => x.login))}`, ...builds, warnings,
   }
 }
 

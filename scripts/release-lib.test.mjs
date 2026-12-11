@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import {
   androidBuildOf, betaVersion, buildTags, desktopBuildOf, ciState, compareVersions, iosBuildOf, isGreen, newestBeta, newestStable,
   nextBetaNumber, nextMinor, nextPatch, parseVersion, pickBuild, playBuildFor, releaseChangelog, setPackageVersion, statusText, unreleasedEntries,
-  marketingVersionOf, setMarketingVersion, versionLabel, versionGap, buildsLine,
+  marketingVersionOf, setMarketingVersion, versionLabel, versionGap, buildsLine, thanksLines,
 } from './release-lib.mjs'
 import { readFileSync } from 'node:fs'
 
@@ -219,4 +219,10 @@ test('desktop build: only the app of the promoted commit itself, with its macOS 
   // A cancelled macOS job: no dmg, never on a channel, also not with older.
   assert.match(desktopProblem({ build, sha: 'aaaaaaaa1111', assets: ['TaskdeskSetup.exe'], older: true }), /no macOS files/)
   assert.equal(desktopProblem({ build: null, sha: 'aaaaaaaa1111' }), null)
+})
+
+test('release notes: thanks every contributor once, A-Z, no bots; then the star sentence', () => {
+  assert.equal(thanksLines(['zoe', 'dependabot[bot]', 'Alice', 'zoe', '', 'renovate-bot']),
+    'Thanks to everyone who contributed to this release: @Alice, @zoe.\n\nIf Taskdesk is useful to you, a star helps other people find it.')
+  assert.equal(thanksLines([]), 'If Taskdesk is useful to you, a star helps other people find it.')
 })

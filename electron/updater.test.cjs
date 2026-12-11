@@ -228,7 +228,7 @@ test('pickMacRelease: the newest release with this architecture\'s Mac zip and f
   assert.equal(pickMacRelease(null, '0.0.1'), null);
 });
 
-test('the universal bridge: the names apps of the earlier universal releases look for stay in the signing script until 2027-03-09', () => {
+test('the universal bridge: the names apps of the earlier universal releases look for stay in the signing script until 2026-12-20', () => {
   const { MAC_ZIP, MAC_FEED } = require('./updater.cjs');
   assert.equal(MAC_ZIP, 'Taskdesk-darwin-universal.zip');
   assert.equal(MAC_FEED, 'RELEASES.json');
@@ -448,4 +448,18 @@ test("main.cjs answers ipc 'update:channel' with ownChannel, which writes nothin
   assert.ok(line, "no ipc 'update:channel' handler");
   assert.match(line, /ownChannel\.get\(\)/);
   assert.doesNotMatch(line, /write: true/);
+});
+
+test('ownChannel.get() reflects an external edit to the channel file without restarting (#1347)', async () => {
+  const { ownChannel } = require('./updater.cjs');
+  const files = new Map([['/c', 'beta\n']]);
+  const fsx = {
+    readFileSync: (f) => { if (!files.has(f)) throw new Error('ENOENT'); return files.get(f); },
+    writeFileSync: () => assert.fail('nothing written'),
+    mkdirSync: () => {},
+  };
+  const own = ownChannel({ env: {}, file: '/c', fsx, pointer: async () => assert.fail('no network needed'), current: '0.4.124' });
+  assert.equal(await own.get(), 'beta');
+  files.set('/c', '\uFEFFedge\r\n');
+  assert.equal(await own.get(), 'edge');
 });

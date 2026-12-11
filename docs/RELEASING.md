@@ -109,7 +109,7 @@ Who is on which channel: `edge` is the maintainers (their installs follow every 
 - the commit: the newest `master` commit with a complete desktop build of its own (its `desktop-v*` release with the macOS files) and green checks; a newer commit without one (its desktop build still runs or failed, or the merge did not change the app) is passed over for the newest older commit that qualifies, as long as it is newer than the current beta; the plan names the commits it passed over. When the newest commit with its own desktop build has red or unfinished checks, the night is skipped. At night "green" means the commit's own required checks on `master` finished (`nightlyCi`): while they still run, the passed checks of its pull request are not enough;
 - user-visible changes since the last beta: a changed file outside `docs/`, top-level Markdown, CI, tests and the release scripts (`userVisible`). Markdown elsewhere ships and is read at run time (the kit profiles' `CLAUDE.md`, `kit/retro/*.md`, skills' `SKILL.md`) and counts;
 - no open issue labelled `regression`;
-- without the secret `RELEASE_TOKEN`, a commit whose workflow files differ from `master`'s is skipped (GitHub would refuse its tag, below).
+- without a release token (the release app or the secret `RELEASE_TOKEN`, "Release token" below), a commit whose workflow files differ from `master`'s is skipped (GitHub would refuse its tag, below).
 
 There is no "24 hours on edge" rule any more: the night is the cadence. When nothing qualifies the run is green and its summary says "No beta tonight" and why; it then only submits the current beta's iPhone build to Apple's beta review again (Apple reviews one build of an app at a time, so a build that met another one in review waits in "Public Beta" with a warning and the next night tries again; a build submitted before is only reported; an expired one only warns; with no beta tag at all nothing is submitted). On a night with a beta, the iPhone and Android jobs start only after its tag exists. Google's review of the Play `beta` track and Apple's review take their time; a build in review is fine.
 
@@ -156,13 +156,39 @@ gh workflow run promote.yml -f to=stable -f commit=<sha>   # the beta on that co
 
 - `beta`: tags `v<version>-beta.<N>` (version: `package.json`'s at the commit; refused while that version is already released, above; N counts up per version) with a GitHub pre-release whose notes are the commits since the last beta, then where the Beta and Stable downloads are and that Edge is the switch in Settings › Care › Channel; puts the newest iPhone build whose `ios-b*` tag is on or before the commit into "Public Beta" and submits it to Apple's beta review (`scripts/testflight-public.mjs <build>`); makes the newest Android build on or before it the Play `beta` track's release (`scripts/play-promote.mjs`, Play Developer API edits, the same keyless sign-in as `android-release.yml`). Play keeps a build only while a track holds it: when a newer upload replaced that build on internal, the step takes the newest older build a track still holds and says so. The desktop build of that commit (`desktop-v*`) goes on the desktop's beta channel (`desktop-channel.yml`, below); the plan refuses a desktop build older than the commit (the app carries the service, so an older build is an older app: v0.3.1 went out with the app from before its last fixes, tagged while its own build still ran) and one without its macOS files (a cancelled macOS job). `-f older_desktop=true` allows an older build when nothing after it changed the app.
 - `stable`: only a commit that was a beta. Tags `vX.Y.Z` on the beta's commit with a GitHub release (Latest) whose notes are the CHANGELOG entries that were under "Unreleased" at that commit. iPhone: the App Store (`scripts/appstore-release.mjs`), which says "not on the App Store yet" and skips until the first App Store release was made by hand. Desktop app: its build goes on the stable channel, and the download links and the apt/dnf repositories get it (`desktop-channel.yml`, below). Android: Play production; the Play service account may only release to testing tracks unless it was given "Release to production", and the step then says which right is missing. Last, the job pushes a branch `changelog-v<version>` that moves those entries into `## X.Y.Z (date)` and sets `package.json`, `ios/project.yml` and `android/VERSION` to the next minor (never back: after a hotfix `master` is already past it); the agent opens its pull request with `queue:hotfix` (one opened by the workflow would get no CI) and gets it merged right away (no beta can be made until it is in, "Version names").
-- The tag: the workflow's `GITHUB_TOKEN` may not make a tag on a commit whose `.github/workflows` differ from `master`'s (a commit behind `master` after a workflow change). The secret `RELEASE_TOKEN` (a token with Contents and Workflows write), when set, is used instead (the nightly beta needs it, since it often takes a commit a few merges behind `master`; without it the night skips such a commit); without it the step fails and prints the command that makes the tag with your own `gh` login (`node scripts/promote.mjs release --plan <the run's plan artifact>`). The step skips a tag that exists already, so a re-run is safe.
-- The build tags (`ios-b<build>` from `testflight.yml`, `android-v<versionName>` from `android-release.yml`) hit the same rule when `master` gets a workflow change during the build. Both then make the tag with `RELEASE_TOKEN`. Android tries `GITHUB_TOKEN` first: a tag from `RELEASE_TOKEN` starts `android-release.yml` again (it runs on `android-v*` tags), so that tag is annotated with the marker "android-release: tag of an uploaded build" and the run it starts stops at "Anything new" instead of uploading the build again. A hand-made build tag needs the same marker (the step prints the command); a plain `android-v*` tag still builds and uploads that version.
+- The tag: the workflow's `GITHUB_TOKEN` may not make a tag on a commit whose `.github/workflows` differ from `master`'s (a commit behind `master` after a workflow change). A release token ("Release token" below: the release app's, else the secret `RELEASE_TOKEN`) is used instead (the nightly beta needs one, since it often takes a commit a few merges behind `master`; without one the night skips such a commit); without one the step fails and prints the command that makes the tag with your own `gh` login (`node scripts/promote.mjs release --plan <the run's plan artifact>`). The step skips a tag that exists already, so a re-run is safe.
+- The build tags (`ios-b<build>` from `testflight.yml`, `android-b<versionCode>` from `android-release.yml`; `android-v<versionName>` before #1008) hit the same rule when `master` gets a workflow change during the build. Both then make the tag with the release token. Android tries `GITHUB_TOKEN` first: unlike `GITHUB_TOKEN`, a release token (the app's as well as `RELEASE_TOKEN`) starts workflow runs, and a run of `android-release.yml` started from its tag must not upload again, so that tag is annotated with the marker "android-release: tag of an uploaded build" and the run it starts stops at "Anything new" instead of uploading the build again. A hand-made build tag needs the same marker (the step prints the command); a plain `android-v*` tag still builds and uploads that version.
 - Each platform is a job of its own (service, iPhone in the environment `testflight`, Android in `play`): one failing does not stop the others, but the run ends red. Every job reports in the run's summary. Logic: `scripts/promote.mjs`, `scripts/release-gh.mjs`, the pure rules in `scripts/release-lib.mjs` (tested in `release-lib.test.mjs`).
+
+### Release token
+
+Tags on a commit whose workflow files differ from `master`'s need a token with the Workflows permission, which `GITHUB_TOKEN` never has. That token is the GitHub App **Taskdesk Release**: installed only on this repository, with the repository permissions Contents (read and write), Workflows (read and write) and Metadata (read), nothing else, no webhook. Releases, betas and build tags then show the app as their author, not a person. Every job that tags (`promote.yml` "Service", `testflight.yml`, `android-release.yml`, `desktop-release.yml` "Publish") makes a token for this repository only with `actions/create-github-app-token`, right before the step that tags (it is valid for an hour), and uses the first that exists:
+
+1. the app's token, when the repository variable `RELEASE_APP_CLIENT_ID` is set. When it is set but no token could be made (a wrong ID or key, the app not installed), the tag still goes on with the next one below, and the step "Release app token failed" turns the run red, so a broken setup never goes on quietly with the fallback;
+2. the secret `RELEASE_TOKEN` (a maintainer's personal token with Contents and Workflows write; the old way, kept as the fallback until the app works);
+3. `GITHUB_TOKEN` (the step then fails on such a commit and prints the command to tag by hand; Android makes no second try with it).
+
+Set it up (a repository admin, once):
+
+1. GitHub › the organization's Settings › Developer settings › GitHub Apps › New GitHub App: name "Taskdesk Release", any homepage URL, Webhook off, the three permissions above, "Only on this account". Create it.
+2. On its page: note the Client ID (`Iv23…`, not the numeric App ID; `actions/create-github-app-token` takes the Client ID), generate a private key (a `.pem` file is downloaded), then Install App › only select repositories › `taskdesk`.
+3. In a checkout of this repository:
+
+```bash
+gh variable set RELEASE_APP_CLIENT_ID --body <the Client ID>
+gh secret set RELEASE_APP_KEY < key.pem   # from the file, never pasted into a command line
+rm key.pem                                # the key lives only in the secret; never in the repository, a log or a chat
+```
+
+4. Check it: the next tag-making run (or `gh workflow run promote.yml -f to=beta -f dry_run=true` for the plan) shows the step "Release app token" green, and the next release or build tag names the app as its author.
+5. Once the app has made a tag, delete the secret `RELEASE_TOKEN` (`gh secret delete RELEASE_TOKEN`) and revoke that personal token in its owner's GitHub settings.
+
+A new private key: generate one on the app's page, `gh secret set RELEASE_APP_KEY < key.pem`, then delete the old key there. Unset `RELEASE_APP_CLIENT_ID` (`gh variable delete RELEASE_APP_CLIENT_ID`) and the workflows go back to `RELEASE_TOKEN`, then `GITHUB_TOKEN`.
 
 ## A release
 
-A stable release is made by promotion (above). By hand, without the workflow:
+A stable release is made by promotion (above). How a minor release is driven from the cut-off through the betas and
+tests to stable (roles, phases, lessons): [release-round.md](release-round.md). By hand, without the workflow:
 
 1. On a branch: update `version` in `package.json` (and `ios/project.yml` if needed), move "Unreleased" in `CHANGELOG.md` to a new section `## X.Y.Z (date)`.
 2. Squash-merge it, then tag the merge commit on `master`: `git tag vX.Y.Z && git push origin vX.Y.Z`.
@@ -175,7 +201,7 @@ everything else. `.github/workflows/desktop-release.yml` publishes `desktop-v<ma
 "Taskdesk desktop <package.json version> (build <run number>)" (above, "Version names"), whenever the app changed on `master` (electron/, the icons, the build and packaging scripts, the Electron version, the
 service the Mac and Linux apps carry), never marked "Latest" (that stays the service's `vX.Y.Z`). One release carries
 every platform: the macOS `Taskdesk-arm64.dmg` and `Taskdesk-x64.dmg` with each one's zip and feed (`Taskdesk-darwin-<arch>.zip`,
-`RELEASES-darwin-<arch>.json`), and until 2027-03-09 the bridge `Taskdesk-darwin-universal.zip` + `RELEASES.json` (below); the Windows
+`RELEASES-darwin-<arch>.json`), and until 2026-12-20 the bridge `Taskdesk-darwin-universal.zip` + `RELEASES.json` (below); the Windows
 installer, zip, RELEASES and .nupkg; the Linux AppImages (x86_64, aarch64), .deb and .rpm (amd64/x86_64,
 arm64/aarch64); and `SHA256SUMS` of every file. A draft is filled first and published only when every file is there.
 After publishing, the previous release, installed from GitHub, updates itself to the new one on Windows and as an
@@ -296,7 +322,7 @@ Node twice. Each architecture now has its own dmg (about 220 MB, installed about
 website and README link both (Apple silicon, Intel). The app picks its feed by `process.arch` (`macAssets` in
 `electron/updater.cjs`). **The bridge:** apps installed from the earlier universal releases look for exactly
 `Taskdesk-darwin-universal.zip` and `RELEASES.json` in the newest release and would never update without them, so
-`desktop-release.yml` keeps building a universal app (zip and feed only, no dmg) until **2027-03-09**
+`desktop-release.yml` keeps building a universal app (zip and feed only, no dmg) until **2026-12-20**
 (`LEGACY_UNIVERSAL_UNTIL` in `scripts/mac-sign.mjs`, tested). That app already updates into its own architecture's
 zip. On that date delete the `universal` entry of the workflow's matrix, its two names in the publish step and
 `MAC_ZIP`/`MAC_FEED` in `electron/updater.cjs`. The old fixed link `Taskdesk.dmg` keeps working until

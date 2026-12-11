@@ -68,7 +68,7 @@ function publish(p) {
     // .github/workflows differ from the default branch's: a commit behind master after a workflow change (#524).
     if (/HTTP 403|not accessible by integration/i.test(err) && process.env.GITHUB_RUN_ID) {
       const local = `gh run download ${process.env.GITHUB_RUN_ID} --repo ${REPO} --name plan --dir /tmp/promote-${process.env.GITHUB_RUN_ID} && node scripts/promote.mjs release --plan /tmp/promote-${process.env.GITHUB_RUN_ID}/plan.json`
-      throw new Error(`GitHub refused the tag ${p.tag} on ${p.sha.slice(0, 8)} (403): the workflow token may not make a tag on a commit whose workflow files differ from ${BRANCH}'s. Set the secret RELEASE_TOKEN (a token with Contents and Workflows write), or make the tag with your own gh login, in a checkout of ${BRANCH}:\n${local}\n(${err})`)
+      throw new Error(`GitHub refused the tag ${p.tag} on ${p.sha.slice(0, 8)} (403): the workflow token may not make a tag on a commit whose workflow files differ from ${BRANCH}'s. Set up the release app (docs/RELEASING.md, "Release token"; until then the secret RELEASE_TOKEN, a token with Contents and Workflows write), or make the tag with your own gh login, in a checkout of ${BRANCH}:\n${local}\n(${err})`)
     }
     throw new Error(err)
   }

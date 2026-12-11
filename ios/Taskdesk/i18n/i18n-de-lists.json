@@ -389,5 +389,20 @@
  "Search tasks": "Aufgaben suchen",
  "Share to…": "Teilen mit…",
  "{count} files": "{count} Dateien",
- "Added. Open Taskdesk to pick a task for it.": "Hinzugefügt. Öffne Taskdesk und wähle eine Aufgabe dafür."
+ "Added. Open Taskdesk to pick a task for it.": "Hinzugefügt. Öffne Taskdesk und wähle eine Aufgabe dafür.",
+ "Display": "Anzeige",
+ "Layout": "Layout",
+ "Board": "Board",
+ "Grouping": "Gruppierung",
+ "Columns": "Spalten",
+ "Ascending": "Aufsteigend",
+ "Descending": "Absteigend",
+ "Reset to default": "Auf Standard zurücksetzen",
+ "Nothing here.": "Hier ist nichts.",
+ "No group": "Ohne Gruppe",
+ "No label": "Ohne Label",
+ "Label": "Label",
+ "No grouping": "Ohne Gruppierung",
+ "Last updated": "Zuletzt geändert",
+ "Last created": "Zuletzt erstellt"
 }
