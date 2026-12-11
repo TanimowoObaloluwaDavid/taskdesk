@@ -12,6 +12,7 @@ const { PASTE_SCRIPT, powershellArgs } = require('./platform.cjs');
 const { t: L } = require('./i18n.cjs');
 const { quietLevel, peakIn, findCut, wantPartial, joinText } = require('./dictsegments.cjs');
 const { micProblem } = require('./micpick.cjs');
+const { wantsFnHelper } = require('./permissions.cjs');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -112,6 +113,7 @@ function setup({ serviceUrl, serviceHeaders = () => ({}), getMainWindow, helperP
       log(`voice input ${off ? 'off' : 'on'}`);
       if (off && rec) cancel();
       sendKeys();
+      syncHelper();
       onChange();
     } catch {
       // keep the last state
@@ -666,16 +668,29 @@ function setup({ serviceUrl, serviceHeaders = () => ({}), getMainWindow, helperP
     }
   }
 
+  // The fn helper runs only while the person's voice input is on (permissions.cjs `wantsFnHelper`): it never asks macOS
+  // for anything by itself, and with voice input off it does not even look (#1426).
+  let quitting = false;
+  function syncHelper() {
+    const want = wantsFnHelper({ platform: process.platform, voiceOff, quitting });
+    if (want && !helper && helperState !== 'missing') startHelper();
+    else if (!want && helper) {
+      helper.kill();
+      helper = null;
+      helperState = 'starting';
+    }
+  }
   function startHelper() {
     if (!fs.existsSync(helperPath)) {
       helperState = 'missing';
       log('fn helper missing', helperPath);
       return;
     }
-    helper = spawn(helperPath, [], { stdio: ['pipe', 'pipe', 'ignore'] });
+    const me = spawn(helperPath, [], { stdio: ['pipe', 'pipe', 'ignore'] });
+    helper = me;
     sendKeys();
     let buf = '';
-    helper.stdout.on('data', (d) => {
+    me.stdout.on('data', (d) => {
       buf += d;
       let i;
       while ((i = buf.indexOf('\n')) >= 0) {
@@ -683,9 +698,10 @@ function setup({ serviceUrl, serviceHeaders = () => ({}), getMainWindow, helperP
         buf = buf.slice(i + 1);
       }
     });
-    helper.on('exit', () => {
+    me.on('exit', () => {
+      if (helper !== me) return; // stopped on purpose (voice input off)
       helper = null;
-      setTimeout(startHelper, 3000);
+      setTimeout(syncHelper, 3000);
     });
   }
 
@@ -723,8 +739,7 @@ function setup({ serviceUrl, serviceHeaders = () => ({}), getMainWindow, helperP
     ...micMenu(),
   ];
 
-  if (process.platform === 'darwin') startHelper();
-  else helperState = 'missing';
+  if (process.platform !== 'darwin') helperState = 'missing';
   // Windows and Linux have no fn helper: Ctrl+Alt+D starts and stops dictation everywhere, also in another app (the
   // text goes into the app in front), not only while Taskdesk has the focus.
   if (process.platform !== 'darwin') {
@@ -735,12 +750,16 @@ function setup({ serviceUrl, serviceHeaders = () => ({}), getMainWindow, helperP
     }
   }
   makeOverlay();
-  void readVoice();
+  // The helper starts once the voice input switch is known (an unreachable service: on, as before).
+  void readVoice().finally(syncHelper);
   setInterval(() => void readVoice(), 15_000).unref?.();
   return {
     status: () => ({ helper: helperState }),
     /** The Input Monitoring prompt, only on the person's request (the helper never asks by itself). */
-    askListen: () => helper?.stdin.write('ask\n'),
+    askListen: () => {
+      if (!helper && process.platform === 'darwin') startHelper();
+      helper?.stdin.write('ask\n');
+    },
     toggle: (target) => (rec ? stop() : start('free', target)),
     /** Settings › Voice: Apple Speech on this Mac ({available, why, locales, on}) and turning it on or off. */
     appleSpeech: async () => ({ ...(await apple.status()), on: onMac() }),
@@ -778,6 +797,7 @@ function setup({ serviceUrl, serviceHeaders = () => ({}), getMainWindow, helperP
       ...(process.platform !== 'darwin' ? [...micMenu()] : macKeys()),
     ],
     quit: () => {
+      quitting = true;
       helper?.kill();
       if (process.platform !== 'darwin') globalShortcut.unregister('Control+Alt+D');
     },
