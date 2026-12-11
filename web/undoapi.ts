@@ -126,6 +126,8 @@ export const UNDO_TABLE: Record<string, Entry> = {
   loginAccount: { what: () => t("Signed in to Claude"), why: SECRET },
   addAccount: { what: () => t("Added a Claude account"), why: SECRET },
   accountRemove: { what: () => t("Removed a Claude account"), why: () => t("Add it again with ⇧A.") },
+  providerAccountOrder: { what: () => t("Changed the account order"), why: () => t("Change it again in Models.") },
+  providerAccountSharing: { what: () => t("Changed who may use an account"), why: () => t("Change it again on the account.") },
   accountSharing: { what: () => t("Changed who may use an account"), why: () => t("Change it again on the account.") },
   accountRelogin: { what: () => t("Started a new sign-in for an account"), why: SECRET },
   usagePlan: { what: () => t("Set an account's plan"), why: () => t("Pick the plan again on the Usage page.") },

@@ -43,7 +43,10 @@ import type { Ctx } from '../ctx.ts';
 import type http from 'node:http';
 /** Anthropic's installer for Claude Code (into ~/.local/bin), the command scripts/install.sh names. */
 export const CLAUDE_INSTALL = 'curl -fsSL https://claude.ai/install.sh | bash';
-import { getPerson, isMultiplayer } from '../people.ts';
+import { providerLimit } from '../../web/vendors.ts';
+import { mayUse } from '../serveraccounts.ts';
+import { providerShares } from '../providersharing.ts';
+import { getPerson, isMultiplayer, listPeople } from '../people.ts';
 import { deleteProviderKey, writeProviderKey } from '../tokenstore.ts';
 import { setLocalKey } from '../providers.ts';
 import { openTerminal } from '../terminal.ts';
@@ -75,7 +78,9 @@ const addsDefault = (body: Record<string, unknown>) => {
 const withLimit = (st: ProviderStatus, person: string | null | undefined): ProviderStatus => {
   const limitedUntil = providerLimitedUntil(person, st.id);
   const email = st.email ?? providerEmail(getSettings(person).providerEmails?.[st.id]);
-  return { ...st, ...(email ? { email, emailReported: !!st.email } : {}), ...(limitedUntil ? { limitedUntil } : {}) };
+  const viewer = person && mp() && st.kind !== 'claude' ? getPerson(person) : undefined;
+  if (viewer && st.ready) providerShares.observe(st.id, viewer.id, email);
+  return { ...st, ...(viewer ? { accountGrants: providerShares.list(st.id, viewer, listPeople()), accountOrder: getSettings(viewer.id).providerAccountOrder?.[st.id] ?? [] } : {}), ...(email ? { email, emailReported: !!st.email } : {}), ...(limitedUntil ? { limitedUntil } : {}) };
 };
 
 /** Multiplayer account routes (people.json): owners, sharing, a person's order, adding an account with setup-token.
@@ -150,6 +155,11 @@ function openRouterResult(res: http.ServerResponse, status: number, message: str
   return true;
 }
 
+/** Each provider that points to this key must start private after the key is replaced or cleared. */
+function forgetGrantsForKey(key: string, person: string) {
+  for (const p of listProviders()) if (p.key === key) providerShares.forget(p.id, person);
+}
+
 export async function openRouterCallback(ctx: Ctx, req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<true> {
   const code = url.searchParams.get('code');
   const host = forwardedHost(req);
@@ -162,8 +172,10 @@ export async function openRouterCallback(ctx: Ctx, req: http.IncomingMessage, re
   if (!provider?.key || provider.kind !== 'openrouter') return openRouterResult(res, 404, 'OpenRouter is no longer configured in Taskdesk.');
   try {
     const key = await exchangeOpenRouterCode(code, flow.verifier);
-    if (mp() && ctx.person) writeProviderKey(ctx.person, provider.key, key);
-    else setLocalKey(provider.key, key);
+    if (mp() && ctx.person) {
+      forgetGrantsForKey(provider.key, ctx.person);
+      writeProviderKey(ctx.person, provider.key, key);
+    } else setLocalKey(provider.key, key);
     return openRouterResult(res, 200, 'OpenRouter is connected. You can close this tab and return to Taskdesk.');
   } catch {
     return openRouterResult(res, 400, 'Taskdesk could not connect OpenRouter. Return to Taskdesk to try again or use an API key.');
@@ -299,6 +311,39 @@ export function register(router: Router) {
     if (parts[1] === 'providers' && parts[2] && method === 'POST') {
       const p = listProviders().find((x) => x.id === parts[2]);
       if (!p || p.id === 'claude') return json(res, 404, { error: 'No such provider' });
+      if (parts.length === 4 && (parts[3] === 'account-order' || parts[3] === 'select-account')) {
+        const viewer = mp() && ctx.person && ctx.actor.kind !== 'system' && ctx.actor.person === ctx.person ? getPerson(ctx.person) : undefined;
+        if (!viewer) return json(res, 403, { error: 'A shared server member is required.' });
+        const body = await readBody(req);
+        const orders = getSettings(viewer.id).providerAccountOrder ?? {};
+        if (parts[3] === 'account-order') {
+          const eligible = providerShares.list(p.id, viewer, listPeople()).filter((a) => mayUse(a, viewer.id));
+          const ids = new Set(eligible.map((a) => a.id));
+          if (!Array.isArray(body.order) || !body.order.every((id) => typeof id === 'string' && ids.has(id)))
+            return json(res, 400, { error: 'Order must contain accessible account ids.' });
+          saveSettings({ providerAccountOrder: { ...orders, [p.id]: [...new Set(body.order as string[])] } }, viewer.id);
+          return json(res, 200, { ok: true });
+        }
+        const selected = await providerShares.select(p.id, viewer, listPeople, orders[p.id] ?? [], typeof body.pin === 'string' ? body.pin : null, async (account) => {
+          const st = await providerStatus(p, account.source);
+          const limited = providerLimitedUntil(account.source, p.id);
+          const email = st.email ?? providerEmail(getSettings(account.source).providerEmails?.[p.id]);
+          return st.ready && !providerLimit({ usage: st.usage, limitedUntil: limited }) && account.email === email;
+        });
+        return json(res, 200, { account: selected });
+      }
+      if (parts[3] === 'sharing' && parts.length === 4) {
+        if (!mp() || !ctx.person || ctx.via || ctx.actor.kind !== 'person' || ctx.actor.person !== ctx.person || !isAdmin(ctx))
+          return json(res, 403, { error: 'Only a signed-in admin can change account sharing.' });
+        const body = await readBody(req);
+        const editor = getPerson(ctx.person)!;
+        try {
+          providerShares.change(p.id, String(body.accountId ?? ''), editor, listPeople(), body);
+          return json(res, 200, { ok: true });
+        } catch (e) {
+          return json(res, 400, { error: (e as Error).message });
+        }
+      }
       if (parts[3] === 'email' && parts.length === 4) {
         if (mp() && ctx.actor.kind !== 'person') return json(res, 403, { error: 'Only a signed-in person can set an account email.' });
         const body = await readBody(req);
@@ -329,6 +374,8 @@ export function register(router: Router) {
         const body = await readBody(req);
         const value = typeof body.value === 'string' ? body.value : '';
         try {
+          // A replacement may belong to a different account. Its access must be granted again.
+          forgetGrantsForKey(p.key, ctx.person);
           if (value.trim()) writeProviderKey(ctx.person, p.key, value);
           else deleteProviderKey(ctx.person, p.key);
           if (p.kind === 'acp' && p.agent) forgetProbe(p.agent);
@@ -382,6 +429,7 @@ export function register(router: Router) {
           const who = isMultiplayer() && ctx.person ? getPerson(ctx.person) : undefined;
           // Another Codex or Antigravity account (accountOf): the wrapper gives the terminal that account's folder.
           const account = who ? providerAccount(p) : undefined;
+          if (who) providerShares.forget(p.id, who.id);
           return json(res, 200, { terminalId: openAccountTerminal(ctx, { cwd: who ? personHome(who) : os.homedir(), command, ...(account ? { account } : {}) }) });
         }
         if (parts[3] !== undefined) return json(res, 404, { error: 'Not found' });

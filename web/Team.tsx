@@ -52,14 +52,15 @@ export const typing = () => isTyping();
 
 // --- Claude accounts ------------------------------------------------------------------------------------------------
 
-export function Sharing({ a, onSaved, onError, onChange }: { a: TeamAccount; onSaved: () => void; onError: (m: string) => void; onChange: (change: { owner?: string; sharedWith?: string[] }) => void }) {
+type SharingChange = { owner?: string; sharedWith?: string[] };
+export function Sharing({ a, onSaved, onError, onChange, saveGrant }: { a: Pick<TeamAccount, 'id' | 'owner' | 'sharedWith'>; onSaved: () => void; onError: (m: string) => void; onChange: (change: SharingChange) => void; saveGrant?: (change: SharingChange) => Promise<unknown> }) {
   const tr = useT();
   const people = getMe().people ?? [];
   const everyone = a.sharedWith.includes('*');
   // Instant: the chips change at once (onChange); a failure reloads the real state and shows the error.
   const save = (change: { owner?: string; sharedWith?: string[] }) => {
     onChange(change);
-    api.accountSharing(a.id, change).then(onSaved, (e) => (onError((e as Error).message), onSaved()));
+    (saveGrant ? saveGrant(change) : api.accountSharing(a.id, change)).then(onSaved, (e) => (onError((e as Error).message), onSaved()));
   };
   const toggle = (id: string) => save({ sharedWith: a.sharedWith.includes(id) ? a.sharedWith.filter((x) => x !== id) : [...a.sharedWith.filter((x) => x !== '*'), id] });
   return (

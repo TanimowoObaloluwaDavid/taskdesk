@@ -35,3 +35,7 @@ Account and provider routes register each sign-in terminal with its requester be
 Existing Antigravity accounts open the guided Google sign-in form from Models and the account switcher. The form uses the same link, code submission, and retry handling as the setup wizard.
 
 Provider account cards show the email returned by Codex account/read or stored by the Google CLI for the selected sign-in. Providers without a reported address can have an email label in the person's own settings. The reported address takes precedence.
+
+On shared servers each ready non-Claude provider account has an immutable source person and an independently assignable owner. Administrators set the owner and team grants in Models. A new or replaced identity starts private. Other members see only explicitly granted account metadata. Grant changes do not enable credential delegation. Tasks continue to run under their own person until a provider has a supported team execution path.
+
+To resolve an account without starting a task, call POST /api/providers/:id/select-account with an optional account ID in pin. The service uses this member’s saved /account-order, then eligible owned and shared accounts. It checks grants again after the live provider and limit check. It returns account metadata or null. No task runner uses this result for delegated execution.

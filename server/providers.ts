@@ -19,6 +19,7 @@ import { cleanEnv } from './env.ts';
 import { caps, isServer } from './mode.ts';
 import { getPerson, isMultiplayer, listPeople } from './people.ts';
 import { ACCOUNT_ID, runAs, wrapperHasAccounts, wrapperHasAgentKeys } from './runas.ts';
+import { providerShares, type ProviderAccountGrant } from './providersharing.ts';
 import { AGY_SYSTEM, NOT_SIGNED_IN, agyBin, agyLoginArgs, googleModels, googleUsage, isGoogleModel, parseModels, parseUsage, type UsageWindow } from './antigravity.ts';
 import { readProviderKey } from './tokenstore.ts';
 import { deleteSecret, getSecret, setSecret } from '../kit/lib/secrets.mjs';
@@ -56,6 +57,8 @@ export type Model = { provider: string; id: string; label: string; options?: Opt
 export type ProviderStatus = Provider & {
   email?: string;
   emailReported?: boolean;
+  accountGrants?: ProviderAccountGrant[];
+  accountOrder?: string[];
   engine: Engine;
   /** What the provider's engine can do (engines.ts): the UI hides what is not there. */
   caps: EngineCaps;
@@ -345,6 +348,7 @@ export function updateProvider(id: string, patch: Partial<Pick<Provider, 'name' 
     next.key = c.key || undefined;
   }
   if (patch.models) next.models = patch.models.map((m) => m.trim()).filter((m, j, a) => (m || next.kind === 'codex' || next.kind === 'antigravity' || next.kind === 'acp') && a.indexOf(m) === j);
+  if (next.baseUrl !== list[i].baseUrl || next.key !== list[i].key || next.keyless !== list[i].keyless) providerShares.forget(id);
   list[i] = next;
   save(list);
   return withCustomKey(next);
@@ -377,6 +381,7 @@ export function agentKeyEnv(p: Provider, person: string | null | undefined): Rec
 }
 
 export function removeProvider(id: string) {
+  providerShares.forget(id);
   save(loadSaved().filter((p) => p.id !== id));
 }
 

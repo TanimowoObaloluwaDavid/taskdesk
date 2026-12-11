@@ -11,7 +11,7 @@ import { useAntigravitySignIn } from './AntigravitySignIn.tsx';
 import { I } from './icons.tsx';
 import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { record } from './undo.ts';
-import { api, logoKey, signsIn, urlEditable, type Model, type ProviderKind, type ProviderStatus, type RouteMode, type TeamAccount, type Use } from './api.ts';
+import { api, logoKey, signsIn, urlEditable, type Model, type ProviderKind, type ProviderStatus, type ProviderAccountGrant, type RouteMode, type TeamAccount, type Use } from './api.ts';
 import { OrderChoice, TopLabel, useSubscriptionOrder } from './SubscriptionOrder.tsx';
 import { SubChips } from './SubChips.tsx';
 import { roomOf } from './suborder.ts';
@@ -22,7 +22,7 @@ import { Logo } from './Logo.tsx';
 import { ModelPicker } from './ModelPicker.tsx';
 import { AUTO_PICK, isAutoPick, modelName, modelsUseRev, refreshModels, seedModels, setCachedUse, useModels } from './Models.tsx';
 import { AddAccount, Sharing, typing, useKeys } from './Team.tsx';
-import { amAdmin, moveInOrder, myId, sortByRank } from './team.ts';
+import { amAdmin, moveInOrder, myId, personName, sortByRank } from './team.ts';
 import { CloseButton, Embedded, Surface } from './surface.tsx';
 import { rowMenuOpen, type Item } from './RowMenu.tsx';
 import { t, useT } from './i18n.ts';
@@ -349,6 +349,12 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
 
   const signIn = (p: ProviderStatus) => p.kind === 'antigravity' ? googleLogin.start(p) : onSignIn?.(p.signIn ? tr('{name}: sign in with {with}', { name: p.name, with: p.signIn }) : tr('{name}: sign in', { name: p.name }), () => api.providerLogin(p.id));
 
+  const eligible = (g: ProviderAccountGrant) => g.owner === me || g.sharedWith.includes('*') || g.sharedWith.includes(me ?? '');
+  const preferAccount = (p: ProviderStatus, grant: ProviderAccountGrant) => {
+    const granted = p.accountGrants?.filter(eligible).map((g) => g.id) ?? [];
+    const others = (p.accountOrder ?? []).filter((id) => id !== grant.id && granted.includes(id));
+    api.providerAccountOrder(p.id, [grant.id, ...others]).then(loadProviders, fail);
+  };
   const providerRow = (p: ProviderStatus) => {
     const kindLabel = KIND_INFO.find((k) => k.kind === p.kind)?.label;
     const editing = edit?.id === p.id;
@@ -357,6 +363,7 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
     const st = providerState(p, limit);
     // The providers are shared by everyone of a server: only an admin edits or removes one; each person's key is their own.
     const items: Item[] = [
+      ...(admin && p.accountGrants?.length ? [{ label: tr('Sharing'), run: () => setSharing((id) => id === p.id ? null : p.id) }] : []),
       ...(!p.emailReported ? [{ label: tr('Account email'), run: () => setEmailFor(p.id) }] : []),
       // A provider with a sign-in of its own (Codex, Antigravity): sign in with the person's own subscription, no key.
       ...(onSignIn && p.loginCommand && signsIn(p) ? [{ label: p.ready ? tr('Sign in again') : p.signIn ? tr('Sign in with {with}', { with: p.signIn }) : tr('Sign in'), run: () => signIn(p) }] : []),
@@ -384,6 +391,20 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
         bars={p.ready ? <OneBar wins={providerWins(p.usage)} /> : undefined}
         items={items}
       >
+        {p.accountGrants?.filter((g) => g.source !== me || sharing === p.id || (p.accountGrants?.length ?? 0) > 1).map((g) => (
+          <div className="mrow-form" key={g.id}>
+            <span>{g.email || personName(g.source)} · {g.owner === 'company' ? tr('Company') : personName(g.owner)}</span>
+            {g.source !== me && <span className="muted"> · {eligible(g) ? tr('Shared account · task access pending') : tr('Private account')}</span>}
+            {p.accountGrants && p.accountGrants.length > 1 && eligible(g) &&
+              <Button size="sm" variant="ghost" disabled={p.accountOrder?.[0] === g.id} onClick={() => preferAccount(p, g)}>
+                {p.accountOrder?.[0] === g.id ? tr('First choice') : tr('Use first')}
+              </Button>}
+            {admin && sharing === p.id && <Sharing a={{ ...g, id: p.id }} onSaved={loadProviders} onError={setError}
+              onChange={(change) => setProviders((list) => list.map((item) => item.id === p.id
+                ? { ...item, accountGrants: item.accountGrants?.map((grant) => grant.id === g.id ? { ...grant, ...change } : grant) } : item))}
+              saveGrant={(change) => api.providerAccountSharing(p.id, g.id, change)} />}
+          </div>
+        ))}
         {emailFor === p.id && <ProviderEmailForm provider={p} onClose={() => setEmailFor(null)} onSaved={providersChanged} />}
         {keyFor === p.id && (
           <div className="mrow-form team-keyform">

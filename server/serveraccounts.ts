@@ -285,9 +285,9 @@ export function defaultOwnership(label: string, people: RegPerson[], env: NodeJS
 }
 
 /** May this person's tasks use the account? */
-export const mayUse = (a: RegAccount, person: string) => a.owner === person || a.sharedWith.includes('*') || a.sharedWith.includes(person);
+export const mayUse = (a: Pick<RegAccount, 'owner' | 'sharedWith'>, person: string) => a.owner === person || a.sharedWith.includes('*') || a.sharedWith.includes(person);
 /** May this person change its owner or sharing (admins), or remove it / sign it in again (also its owner)? */
-export const mayManage = (a: RegAccount, person: RegPerson, what: 'sharing' | 'token') => person.admin || (what === 'token' && a.owner === person.id);
+export const mayManage = (a: Pick<RegAccount, 'owner'>, person: RegPerson, what: 'sharing' | 'token') => person.admin || (what === 'token' && a.owner === person.id);
 
 /** The name the app shows for an account: its email address once one is known, else its label. */
 export const accountName = (a: { label: string; email: string }) => (a.email.includes('@') ? a.email : a.label);
@@ -339,12 +339,18 @@ export function findAccount(reg: Registry, key: string): RegAccount | undefined 
  * two limited accounts gave "no Claude account Taskdesk can use" while two more had room, and the ⇧A dialog showed
  * them as 3 and 4.) */
 export function orderFor(reg: Registry, person: string, order: string[]): RegAccount[] {
-  const out: RegAccount[] = [];
-  for (const name of order) {
-    const a = findAccount(reg, name);
+  return orderedAccounts(reg.accounts, person, order, (key) => findAccount(reg, key));
+}
+
+/** Explicit preferences first, then other eligible accounts owned by this person, then shared accounts. */
+export function orderedAccounts<T extends Pick<RegAccount, 'owner' | 'sharedWith'>>(accounts: T[], person: string,
+  order: string[], find: (key: string) => T | undefined): T[] {
+  const out: T[] = [];
+  for (const key of order) {
+    const a = find(key);
     if (a && mayUse(a, person) && !out.includes(a)) out.push(a);
   }
-  const rest = reg.accounts.filter((a) => mayUse(a, person) && !out.includes(a));
+  const rest = accounts.filter((a) => mayUse(a, person) && !out.includes(a));
   return [...out, ...rest.filter((a) => a.owner === person), ...rest.filter((a) => a.owner !== person)];
 }
 
