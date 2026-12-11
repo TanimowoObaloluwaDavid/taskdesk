@@ -18,7 +18,7 @@ export const I = {
       <path d="M3 6h18M6 12h12M10 18h4" />
     </Svg>
   ),
-  // A drag handle (the subscription order in the Models page's provider list): two columns of three dots.
+  // A drag handle (the subscription chips on the Models page): two columns of three dots.
   grip: () => (
     <svg width={12} height={12} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <circle cx="9" cy="6" r="1.8" />

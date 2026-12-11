@@ -277,7 +277,7 @@ export function resetText(ms: number | null): string {
   return t('resets {when}', { when: new Intl.DateTimeFormat(uiLocale(), { weekday: 'short', hour: 'numeric', minute: '2-digit' }).format(ms) });
 }
 
-export function Bar({ label, w }: { label: string; w: UsageWindow | null }) {
+export function Bar({ label, w, tip }: { label: string; w: UsageWindow | null; /** The tooltip instead of the reset time (OneBar: every window). */ tip?: string }) {
   const tr = useT();
   if (!w)
     return (
@@ -294,7 +294,7 @@ export function Bar({ label, w }: { label: string; w: UsageWindow | null }) {
   const used = Math.max(0, Math.min(100, Math.round(w.pct)));
   return (
     // The same as the iPhone: the bar fills with what is used, the number says the same, red from 90 %.
-    <div className={`ubar ${used >= 90 ? 'full' : ''}`} title={w.resetsAt ? `${label}: ${resetText(w.resetsAt)}` : undefined}>
+    <div className={`ubar ${used >= 90 ? 'full' : ''}`} title={tip ?? (w.resetsAt ? `${label}: ${resetText(w.resetsAt)}` : undefined)}>
       <div className="ubar-top">
         <span>
           {label} <b>{tr('{n}% used', { n: used })}</b>
@@ -322,6 +322,30 @@ export function UsageBars({ usage }: { usage: NonNullable<Account['usage']> }) {
       {usage.scoped?.map((s) => <Bar key={s.label} label={tr('{model} · week', { model: s.label })} w={s} />)}
     </span>
   );
+}
+
+/** One bar for an account or provider: the window that limits now (the fullest: 5 h, week or a model group), every
+ *  window with its reset time in the tooltip. Nothing when it reports none. */
+export function OneBar({ wins }: { wins: Win[] }) {
+  const tr = useT();
+  const w = wins.reduce<Win | null>((best, x) => (!best || x.pct > best.pct ? x : best), null);
+  if (!w) return null;
+  const cap = (n: string) => n[0].toUpperCase() + n.slice(1);
+  const tip = wins.map((x) => `${cap(x.name)}: ${tr('{n}% used', { n: Math.round(x.pct) })}${x.resetsAt ? ` · ${resetText(x.resetsAt)}` : ''}`).join('\n');
+  return (
+    <span className="acct-bars">
+      <Bar label={cap(w.name)} w={{ pct: w.pct, resetsAt: w.resetsAt }} tip={tip} />
+    </span>
+  );
+}
+
+/** A Claude account's windows for OneBar: 5 h (none when Claude reports only a weekly limit), week, per-model weeks. */
+export function claudeWins(usage: NonNullable<Account['usage']>): Win[] {
+  return [
+    !usage.noFiveHour && usage.fiveHour ? { name: '5 h', pct: usage.fiveHour.pct, resetsAt: usage.fiveHour.resetsAt ?? null } : null,
+    usage.sevenDay ? { name: t('Week'), pct: usage.sevenDay.pct, resetsAt: usage.sevenDay.resetsAt ?? null } : null,
+    ...(usage.scoped ?? []).map((x) => ({ name: t('{model} · week', { model: x.label }), pct: x.pct, resetsAt: x.resetsAt ?? null })),
+  ].filter((x): x is Win => !!x);
 }
 
 /** A provider's usage windows as bars (Antigravity per model group, Codex 5 h and week); nothing when it reports none. */

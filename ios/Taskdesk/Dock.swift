@@ -305,20 +305,36 @@ struct DockDoneCard: View {
                     }
                 }
             }
-            if canArchive {
+            // With only reminders the first one is the main button, before Archive (an archived task gets no
+            // reminder; web/dock.ts doneSteps `main`). Archive is dark only when the agent suggests nothing else.
+            let remindMain = steps.isEmpty && !reminds.isEmpty
+            let archiveMain = steps.isEmpty && reminds.isEmpty
+            if remindMain || canArchive {
                 HStack(spacing: 10) {
-                    Button(action: archive) {
-                        Label(ArchiveWord.shown(archiveLabel), systemImage: "archivebox").font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 16).frame(height: 38)
-                            .background(steps.isEmpty ? Palette.ink : Palette.surfaceHover, in: Capsule())
-                            .overlay(Capsule().strokeBorder(steps.isEmpty ? .clear : Palette.line, lineWidth: 1))
-                            .foregroundStyle(steps.isEmpty ? Palette.onInk : Palette.ink)
+                    if remindMain, let first = reminds.first {
+                        Button { remind?(first.id) } label: {
+                            Label(RemindTime.of(first.at ?? "").map { tr("Remind me {when}", ["when": RemindTime.text($0)]) } ?? first.label, systemImage: "bell").font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 16).frame(height: 38)
+                                .background(Palette.ink, in: Capsule())
+                                .foregroundStyle(Palette.onInk)
+                        }
+                        .buttonStyle(PressStyle())
+                        .disabled(remind == nil)
                     }
-                    .buttonStyle(PressStyle())
-                    if openTodos > 0 { Text(tr("Open to-dos stay in Your to-dos.")).font(.caption).foregroundStyle(Palette.inkFaint) }
+                    if canArchive {
+                        Button(action: archive) {
+                            Label(ArchiveWord.shown(archiveLabel), systemImage: "archivebox").font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 16).frame(height: 38)
+                                .background(archiveMain ? Palette.ink : Palette.surfaceHover, in: Capsule())
+                                .overlay(Capsule().strokeBorder(archiveMain ? .clear : Palette.line, lineWidth: 1))
+                                .foregroundStyle(archiveMain ? Palette.onInk : Palette.ink)
+                        }
+                        .buttonStyle(PressStyle())
+                        if openTodos > 0 { Text(tr("Open to-dos stay in Your to-dos.")).font(.caption).foregroundStyle(Palette.inkFaint) }
+                    }
                 }
             }
-            BellChips(items: reminds, tap: remind)
+            BellChips(items: remindMain ? Array(reminds.dropFirst()) : reminds, tap: remind)
             LinkChips(links: event.plainLinks)
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)

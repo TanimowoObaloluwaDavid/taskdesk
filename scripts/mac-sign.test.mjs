@@ -142,7 +142,7 @@ test('the universal bridge has a removal date three months out and the release w
 test('dmg layout: the app left, the Applications link right, the window as big as the background art', () => {
   const spec = dmgSpec({ app: '/tmp/x/Taskdesk.app', background: '/r/assets/dmg/background.png', icon: '/r/assets/Taskdesk.icns' });
   assert.equal(spec.title, 'Taskdesk');
-  assert.equal(spec.format, 'UDZO');
+  assert.equal(spec.format, 'ULMO');
   assert.deepEqual(spec.contents, [
     { x: 165, y: 220, type: 'file', path: '/tmp/x/Taskdesk.app', name: 'Taskdesk.app' },
     { x: 495, y: 220, type: 'link', path: '/Applications', name: 'Applications' },
