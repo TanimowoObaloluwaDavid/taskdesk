@@ -27,7 +27,7 @@ const path = require('node:path');
 const { spawn, execFile } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { t: L } = require('./i18n.cjs');
-const { startAskpass } = require('./askpass.cjs');
+const { startSudo } = require('./sudopass.cjs');
 
 const OUTPUT_MAX = 20_000;
 /** How much of a running card command's output goes to the card (`progress`). */
@@ -129,7 +129,7 @@ function machine(home = os.homedir()) {
  *  (cuadriver.cjs), so the server may start its MCP server (`cua-driver mcp`, and on Windows only that) for computer use. */
 // "chrome-extra": chrome-install writes the extension's extra files too (popup, confirm page, icons; server checks it).
 // "live": a card's command sends its last lines while it runs. "sudo": a card's command may bring the person's sudo
-// password for that one run (askpass.cjs); not on Windows (no sudo there).
+// password for that one run (sudopass.cjs); not on Windows (no sudo there).
 const capsFor = (platform, cua = false) => [...(platform === 'windows' ? ['resume'] : ['spawn', 'resume', 'sudo']), 'chrome-extra', 'live', ...(cua ? ['cua'] : [])];
 
 /** The hello: who this computer is and what it can do. */
@@ -254,7 +254,7 @@ function createAgent({ server, platform = platformName(), host = os.hostname(), 
 
   function onJob(m) {
     const id = m.id;
-    // A sudo password the person typed on the card (one run only, askpass.cjs): out of the message at once, so it is
+    // A sudo password the person typed on the card (one run only, sudopass.cjs): out of the message at once, so it is
     // in no dialog, log or kept result.
     const sudo = typeof m.sudo === 'string' && m.t === 'run' ? m.sudo : undefined;
     delete m.sudo;
@@ -341,12 +341,18 @@ function createAgent({ server, platform = platformName(), host = os.hostname(), 
         if (typeof m.command !== 'string' || !m.command.trim()) return { exitCode: null, output: '', ms: 0, error: 'empty command' };
         const sh = shellFor(platform, m.command);
         if (!opts.sudo) return await run(sh.bin, sh.args, cwdOf(m.cwd), timeoutMs, started, { onOutput: opts.onOutput });
-        // sudo gets it through a one-shot askpass helper (askpass.cjs), never on a command line.
-        const ask = await startAskpass(opts.sudo);
+        // sudo alone reads it, on a pipe before the command starts (sudopass.cjs).
+        let su;
         try {
-          return await run(sh.bin, sh.args, cwdOf(m.cwd), timeoutMs, started, { env: ask.env, pathFirst: ask.binDir, mask: ask.mask, onOutput: opts.onOutput });
+          su = startSudo(opts.sudo);
+        } catch (e) {
+          return { exitCode: null, output: '', ms: 0, error: e.message };
+        }
+        try {
+          const w = shellFor(platform, su.script(m.command));
+          return await run(w.bin, w.args, cwdOf(m.cwd), timeoutMs, started, { stdin: su.stdin, mask: su.mask, onOutput: opts.onOutput });
         } finally {
-          ask.done();
+          su.done();
         }
       }
       const a = checkFileAction(m.name, m.args);
@@ -379,16 +385,19 @@ function createAgent({ server, platform = platformName(), host = os.hostname(), 
     }
   }
 
-  /** `extra.env`: added to the environment (SUDO_ASKPASS); `extra.mask`: on every output sent; `extra.onOutput`: the
-   *  last lines while it runs. */
+  /** `extra.stdin`: written once to its input (the sudo password for `sudo -S`, sudopass.cjs), else no input;
+   *  `extra.mask`: on every output sent; `extra.onOutput`: the last lines while it runs. */
   function run(bin, args, cwd, timeoutMs, started, extra = {}) {
     const mask = extra.mask || ((x) => x);
     return new Promise((resolve) => {
       const win = process.platform === 'win32';
       // Its own process group (a timeout stops all of it); on Windows no console window of its own.
-      const env = { ...baseEnv(home), ...extra.env };
-      if (extra.pathFirst) env.PATH = [extra.pathFirst, env.PATH || '/usr/bin:/bin'].join(path.delimiter);
-      const p = spawn(bin, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: !win, windowsHide: true });
+      const env = baseEnv(home);
+      const p = spawn(bin, args, { cwd, env, stdio: [extra.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'], detached: !win, windowsHide: true });
+      if (extra.stdin && p.stdin) {
+        p.stdin.on('error', () => {});
+        p.stdin.end(extra.stdin);
+      }
       let out = '';
       let late = false;
       const add = (d) => {

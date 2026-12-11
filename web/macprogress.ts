@@ -39,7 +39,7 @@ export function lastLines(text: string, n = 8): string {
 /** The command calls sudo (at its start, after `;`, `&&`, `||`, `|`, `(` or in `$( )`). */
 export const usesSudo = (command: string): boolean => /(^|[;&|(]\s*|\$\(\s*)sudo(\s|$)/m.test(command.trim());
 
-/** sudo asked for a password and had none (no terminal on the computer): electron/askpass.cjs SUDO_NEEDS_PASSWORD. */
+/** sudo asked for a password and had none (no terminal on the computer): electron/sudopass.cjs SUDO_NEEDS_PASSWORD. */
 export const sudoAsked = (output: string | undefined): boolean => /sudo: (a terminal is required|a password is required|no tty present|no askpass program)/i.test(output ?? "");
 
 /** sudo refused the password that was typed. */

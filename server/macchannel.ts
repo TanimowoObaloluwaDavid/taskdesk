@@ -1260,7 +1260,7 @@ export type MacCommand = { command: string; cwd?: string; action?: MacAction; se
 const LIVE_TAIL = 2_000;
 
 /** A sudo password for one run of a card's command: the person types it on the card (routes/tasks.ts), it goes only
- *  in the job message to the computer (electron/askpass.cjs there), never into an event, a log, the agent's text or
+ *  in the job message to the computer (electron/sudopass.cjs there), never into an event, a log, the agent's text or
  *  a broadcast. */
 export type RunOpts = { sudo?: Buffer; progress?: (tail: string) => void };
 
@@ -1547,12 +1547,12 @@ function cardDone(taskId: string, cmd: Command, r: MacResult, card: { askId: str
   else if (code !== 0) notify(taskId, `The command \`${cmd.command}\` failed on the computer (exit code ${r.exitCode ?? 'none'}${r.error ? `: ${r.error}` : ''}).${cmd.secret ? '' : `\nOutput (last lines):\n\`\`\`\n${tailOf(r)}\n\`\`\``}\n${sudoWanted(r) ? `${SUDO_ON_CARD}\n` : ''}The card stays open; fix the cause or ask again.`, 'wait');
 }
 
-/** sudo asked for a password and got none (no terminal on the computer): electron/askpass.cjs SUDO_NEEDS_PASSWORD. */
+/** sudo asked for a password and got none (no terminal on the computer): electron/sudopass.cjs SUDO_NEEDS_PASSWORD. */
 export const SUDO_NEEDS_PASSWORD = /sudo: (a terminal is required|a password is required|no tty present|no askpass program)/i;
 export const sudoWanted = (r: Pick<MacResult, 'output' | 'error'>) => SUDO_NEEDS_PASSWORD.test(`${r.output}\n${r.error ?? ''}`);
 /** run_on_mac's run hit sudo's password prompt: the agent puts the command on a card, where the person types it. */
-export const SUDO_VIA_CARD = (n: string, cw: string) => `sudo needs ${n}'s password, and run_on_mac has no terminal to type it. Do not ask for the password in the chat and do not work around it: put this command on an ask_user card as a command with where: "mac". On the card ${n} types the password into a field at the command and runs it on their ${cw}; Call it as plain \`sudo\` (not a full path).`;
-export const SUDO_ON_CARD = 'sudo needs the password of the person here. Do not ask for it in the chat and do not work around it: the card shows a password field at this command; they type it there and run it (plain `sudo`, not a full path).';
+export const SUDO_VIA_CARD = (n: string, cw: string) => `sudo needs ${n}'s password, and run_on_mac has no terminal to type it. Do not ask for the password in the chat and do not work around it: put this command on an ask_user card as a command with where: "mac". On the card ${n} types the password into a field at the command and runs it on their ${cw}; Call sudo in the command itself, not inside a script it starts or in $( ).`;
+export const SUDO_ON_CARD = 'sudo needs the password of the person here. Do not ask for it in the chat and do not work around it: the card shows a password field at this command; they type it there and run it (sudo in the command itself, not in a script it starts).';
 
 const tailOf = (r: MacResult) => (r.error ? `${r.output ? `${r.output.slice(-1500)}\n` : ''}${r.error}` : r.output.slice(-1500));
 

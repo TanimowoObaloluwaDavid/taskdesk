@@ -186,16 +186,15 @@ test('secret output is neither returned nor kept', async () => {
   assert.equal(fs.readFileSync(path.join(data, 'mac-log.jsonl'), 'utf8').includes('s3cr3t\n'), false);
 });
 
-// A stand-in for sudo on the computer: like the real one without a terminal, it reads the password from
-// $SUDO_ASKPASS (electron/askpass.cjs) and runs nothing without the right one.
+// A stand-in for sudo on the computer that behaves like the real one without a terminal (electron/sudopass.cjs):
+// `-S -v` reads the password from its input and remembers the sign-in for its parent process; a later plain `sudo`
+// there runs, anything else gets sudo's "a terminal is required". It is the `sudo` first on this process's PATH.
 const PW = `pw-${randomBytes(6).toString('hex')}`;
-// It is the `sudo` first on this process's PATH, so the computer's shim (askpass.cjs) runs it with the helper; the command
-// calls plain `sudo` (by its full path it would get no password).
 const fakeBin = path.join(dir, 'fake-bin');
 fs.mkdirSync(fakeBin, { recursive: true });
 const fakeSudo = path.join(fakeBin, 'sudo');
 process.env.PATH = `${fakeBin}:${process.env.PATH}`;
-fs.writeFileSync(fakeSudo, `#!/bin/sh\n[ -n "$SUDO_ASKPASS" ] || { echo "sudo: a terminal is required to read the password; either use the -S option to read from standard input or configure an askpass helper" >&2; exit 1; }\n[ "$("$SUDO_ASKPASS")" = "${PW}" ] || { echo "sudo: 1 incorrect password attempt" >&2; exit 1; }\necho "as root: $(echo "$*" | sed "s/^-A //")"\n`, { mode: 0o755 });
+fs.writeFileSync(fakeSudo, `#!/bin/sh\nst='${fakeBin}'\ncase "$1" in\n  -K) rm -f "$st"/ok-*; exit 0 ;;\n  -S) IFS= read -r pw; [ "$pw" = "${PW}" ] && { : > "$st/ok-$PPID"; exit 0; }; echo "sudo: 1 incorrect password attempt" >&2; exit 1 ;;\nesac\n[ -f "$st/ok-$PPID" ] || { echo "sudo: a terminal is required to read the password; either use the -S option to read from standard input or configure an askpass helper" >&2; exit 1; }\necho "as root: $*"\n`, { mode: 0o755 });
 
 test('a sudo command of a card runs with the password typed on the card; it is in no event, log, broadcast or agent text', { skip: process.platform === 'win32' }, async () => {
   const seen: string[] = [];
