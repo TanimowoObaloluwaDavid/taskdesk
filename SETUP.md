@@ -339,7 +339,7 @@ GitHub's digests, and its `CuaDriver.app` used only when `codesign` says it is C
 signing team); it goes to `/Applications/CuaDriver.app` with `~/.local/bin/cua-driver` pointing into it (macOS keeps the
 two permissions for that app across updates; no script of trycua runs). No admin prompt: an admin account (the
 first account of a Mac) may write `/Applications`; a standard account may not, and then nothing is installed (the log
-says so). An app there that is not Cua AI's release, or that belongs to another account, is left alone, and so is a `~/.local/bin/cua-driver` of the person's own. A service on this Mac that is not the app's (a checkout's `install.sh`, one run by hand) keeps Cua Driver with `scripts/cua-maintain.sh` instead. `TASKDESK_CUA=0` turns it off,
+says so). An app there that is not Cua AI's release, or that belongs to another account, is left alone, and so is a `~/.local/bin/cua-driver` of the person's own. The check at each start only reads: the installed version comes from the app's `Info.plist`, nothing in `CuaDriver.app` runs or changes unless an update really installs (#1425); replacing the app needs macOS' App Management for Taskdesk, and when macOS refuses it the app waits 30 days before it tries again (one notice, not one a day). A service on this Mac that is not the app's (a checkout's `install.sh`, one run by hand) keeps Cua Driver with `scripts/cua-maintain.sh` instead. `TASKDESK_CUA=0` turns it off,
 `TASKDESK_CUA_UPDATE=0` only the updates. The app updates itself from the releases
 (Squirrel.Mac, `RELEASES-darwin-<arch>.json`), and the service with it: `scripts/update-mac.sh` is not used there. Codex is not in
 this app (its CLI alone is about 400 MB); a checkout install has it.

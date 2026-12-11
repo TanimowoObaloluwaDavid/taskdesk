@@ -36,6 +36,7 @@ const oauthListen = require('./oauthcallback.cjs');
 const joinhandover = require('./joinhandover.cjs');
 const setupClaim = require('./setupclaim.cjs');
 const setupPageMod = require('./setuppage.cjs');
+const setupPrompt = require('./setupprompt.cjs');
 const setupWatch = require('./setupwatch.cjs');
 const cloudCreate = require('./cloudcreate.cjs');
 const createFlowMod = require('./createflow.cjs');
@@ -1955,7 +1956,7 @@ function renderSetup() {
     return;
   }
   if (setupShown && win.webContents.getURL().startsWith('data:')) {
-    win.webContents.executeJavaScript(`window.tdSetup && window.tdSetup(${JSON.stringify(setupModel)})`).catch(() => {});
+    win.webContents.executeJavaScript(`window.tdSetup && window.tdSetup(${JSON.stringify(setupPageMod.pageModel(setupModel))})`).catch(() => {});
     return;
   }
   setupShown = true;
@@ -2091,7 +2092,8 @@ function setupAction({ action, params }) {
   if (action === 'copy') {
     const what = params.get('what');
     const m = setupModel || {};
-    const text = what === 'cloud' ? m.cloud : what === 'bash' ? m.bash : what === 'watch' ? m.watchUrl : what === 'code' ? m.view?.join?.code : '';
+    // agent: "Copy for my agent", the problem as a prompt (setupprompt.cjs, the tour's words; #1333).
+    const text = what === 'cloud' ? m.cloud : what === 'bash' ? m.bash : what === 'watch' ? m.watchUrl : what === 'code' ? m.view?.join?.code : what === 'agent' ? setupPrompt.agentPrompt(m.view) : '';
     if (text) clipboard.writeText(text);
     return;
   }

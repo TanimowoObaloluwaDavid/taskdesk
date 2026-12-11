@@ -63,7 +63,7 @@ type OrderArgs = {
 };
 
 /** The subscription order (`fallback`): its state, the ready subscriptions in the order shown (`shown`: the live order
- *  for "Most room left") and the calls that change it. The Models page shows it in its provider list, ⇧A as a group. */
+ *  for "Most room left") and the calls that change it. The Models page shows it as chips (SubChips.tsx), ⇧A as a group. */
 export function useSubscriptionOrder({ providers, claudeReady, rev, claudeRoom, onSaved, onError }: OrderArgs) {
   const tr = useT();
   const [subs, setSubs] = useState<string[]>([]);

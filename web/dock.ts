@@ -153,13 +153,17 @@ export const withNoteLabel = (label: string, note: string): string => (note.trim
 
 /** The done card's buttons: the next steps (not reminders) as one list, the first one the recommendation,
  *  reminders as bell chips. `keys`: the step index of number key n is keys[n - 1]. */
-export function doneSteps(steps: NextStep[]): { primary: number | null; more: number[]; remind: number[]; keys: number[] } {
+export function doneSteps(steps: NextStep[]): { primary: number | null; more: number[]; remind: number[]; keys: number[]; main: 'step' | 'remind' | 'archive' } {
   const plain = steps.flatMap((s, i) => (s.kind === 'remind' ? [] : [i]));
+  const remind = steps.flatMap((s, i) => (s.kind === 'remind' ? [i] : []));
   return {
     primary: plain[0] ?? null,
     more: plain.slice(1),
-    remind: steps.flatMap((s, i) => (s.kind === 'remind' ? [i] : [])),
+    remind,
     keys: plain,
+    // The card's main (dark) button: the first step; with only reminders the first reminder (Archive would drop it:
+    // an archived task never comes back), and Archive only when the agent suggests nothing else.
+    main: plain.length ? 'step' : remind.length ? 'remind' : 'archive',
   };
 }
 
