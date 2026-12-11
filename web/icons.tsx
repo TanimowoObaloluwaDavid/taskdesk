@@ -588,7 +588,8 @@ function syncWaves() {
     if ((a as CSSAnimation).animationName === 'rmwave' && a.startTime !== 0) a.startTime = 0;
   }
 }
-export function RowMark({ mark }: { mark: RowMarkKind }) {
+/** `label`: English text instead of the mark's own (rowMarkLabel), translated here. */
+export function RowMark({ mark, label: own }: { mark: RowMarkKind; label?: string | null }) {
   // Every wave starts at the document timeline's origin (startTime 0), so all rows are in the same phase whenever they
   // mount, re-render or scroll into view. (A per-row negative delay drifted: rows mounted late or hidden started late.)
   const ref = useRef<HTMLSpanElement>(null);
@@ -606,7 +607,7 @@ export function RowMark({ mark }: { mark: RowMarkKind }) {
     };
   }, [mark]);
   const tr = useT();
-  const label = tr(ROW_MARK_LABEL[mark]);
+  const label = tr(own || ROW_MARK_LABEL[mark]);
   const inner =
     mark === 'working' ? null
     : mark === 'question' ? '?'

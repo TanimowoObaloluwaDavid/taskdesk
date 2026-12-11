@@ -116,16 +116,20 @@ if [ -n "$JOIN" ]; then
   name="$(sed -n 's/^TASKDESK_MESH_NAME=//p' "$ENV_FILE" | tail -1)"
   code="taskdesk://join?control=$(jq -rn --arg v "$CONTROL" '$v|@uri')&target=$(jq -rn --arg v "${name:-$MESH_NAME}:80" '$v|@uri')&key=$key"
   if [ "$RAW" = 1 ]; then printf '%s\n' "$code"; exit 0; fi
-  printf '\nJoin link for %s (one device, valid 30 minutes). Paste it into the desktop app (Windows, Linux: its first page;\nMac: File › Change Server…, or open the link), or scan the QR code with the phone app:\n\n  %s\n\n' "$JOIN" "$code"
+  printf '\nJoin link for %s, for a computer (one device, valid 30 minutes). Paste it into the desktop app (Windows, Linux: its\nfirst page; Mac: File › Change Server…, or open the link). For your phone: after that, on the computer, open\nSettings › Taskdesk network › Add a phone and scan that code with the phone app.\n\n  %s\n\n' "$JOIN" "$code"
   if have qrencode; then qrencode -t ANSIUTF8 "$code"; fi
   exit 0
 fi
 
 step "1. Firewall (before Headscale asks Let's Encrypt for its certificate)"
 if have ufw && ufw status 2>/dev/null | grep -q "Status: active"; then
-  run ufw allow 443/tcp comment 'Taskdesk network (Headscale)' >/dev/null && ok "443/tcp open"
-  run ufw allow 3478/udp comment 'Taskdesk network (STUN)' >/dev/null && ok "3478/udp open"
-  run ufw allow 41642/udp comment 'Taskdesk network (direct connections)' >/dev/null && ok "41642/udp open"
+  # Only ufw on this server: a firewall in front of it (the provider's cloud firewall, a security group) is not visible
+  # from here, so the lines say "ufw allows", never "open"; Let's Encrypt's answer in step 3 shows whether 443/tcp gets
+  # through from outside (#1198).
+  run ufw allow 443/tcp comment 'Taskdesk network (Headscale)' >/dev/null && ok "ufw allows 443/tcp"
+  run ufw allow 3478/udp comment 'Taskdesk network (STUN)' >/dev/null && ok "ufw allows 3478/udp"
+  run ufw allow 41642/udp comment 'Taskdesk network (direct connections)' >/dev/null && ok "ufw allows 41642/udp"
+  info "a firewall in front of the server (the provider's cloud firewall or security group) must let them in too; ufw cannot see it"
 else
   info "ufw is not active: make sure 443/tcp, 3478/udp and 41642/udp reach this server"
 fi
@@ -222,25 +226,27 @@ if systemd_up; then
 fi
 
 # The certificate: Headscale asks Let's Encrypt for it in its first seconds (TLS-ALPN-01 on 443). No certificate after
-# a minute and a half: Headscale's log says why (le_problem in lib.sh, #1198). Mostly 443/tcp does not reach this server
-# from outside (a firewall of the cloud provider, which nothing on the server can open); after reinstalls on one IP,
+# a minute and a half: Headscale's log says why (le_problem in lib.sh, #1198). Passing errors of Let's Encrypt
+# (accountDoesNotExist, "No such authorization" on a new account) are waited out, up to 10 minutes (le_wait, #1327). Mostly 443/tcp does not reach this server
+# from outside (a firewall of the cloud provider, which nothing on the server can open; the message then says so and how
+# to open it at this provider, fw_fix); after reinstalls on one IP,
 # Let's Encrypt's limit of 5 certificates per name in 7 days, as the default <ip>.sslip.io name stays the same: then a
 # default name moves to <ip>.nip.io by itself (le_fallback; kept in mesh.conf), a name the person chose never does.
 setup_report info "meshHost=$MESH_HOST" ${PUBLIC_IP:+"ip=$PUBLIC_IP"} "current=Let's Encrypt certificate for $MESH_HOST (443/tcp must reach this server)"
 cert_ok() { curl -fsS --max-time 5 --resolve "$MESH_HOST:443:${PUBLIC_IP:-127.0.0.1}" "https://$MESH_HOST/health" >/dev/null 2>&1; }
-wait_cert() { for _ in $(seq 18); do cert_ok && return 0; sleep 5; done; cert_ok; }
-# acme_log [SINCE]: Headscale's newest ACME lines, whole (since an epoch second, else the last 200 lines).
+# acme_log [SINCE]: Headscale's newest ACME lines, whole (since an epoch second, else the last 1000 lines), without the
+# handshake noise of cert_ok (le_lines).
 acme_log() {
-  local range=(-n 200)
+  local range=(-n 1000)
   [ -z "${1:-}" ] || range=(--since "@$1")
-  journalctl -u taskdesk-headscale "${range[@]}" --no-pager 2>/dev/null | grep -iE 'acme|certificate|tls' | tail -3 || true
+  journalctl -u taskdesk-headscale "${range[@]}" --no-pager 2>/dev/null | le_lines | tail -3 || true
 }
 node_running() { [ "$($NODE status --json 2>/dev/null | jq -r '.BackendState // ""' 2>/dev/null)" = Running ]; }
 CERT_OK=1
 LE_LINE=""
 if systemd_up && ! dry && have curl; then
   since=""
-  if ! wait_cert; then
+  if ! le_wait "$MESH_HOST"; then
     other="$(le_fallback "$MESH_HOST" "$DEFAULT_HOST" "$HOST_CHOSEN" "$PUBLIC_IP" "$(acme_log)")"
     if [ -n "$other" ] && ! node_running; then
       warn "Let's Encrypt has issued too many certificates for $MESH_HOST this week (5 per name in 7 days): the network takes $other instead"
@@ -252,7 +258,7 @@ if systemd_up && ! dry && have curl; then
       run systemctl restart taskdesk-headscale.service
       for _ in $(seq 40); do hs users list >/dev/null 2>&1 && break; sleep 0.5; done
       setup_report info "meshHost=$MESH_HOST" "current=Let's Encrypt certificate for $MESH_HOST (443/tcp must reach this server)"
-      wait_cert || true
+      le_wait "$MESH_HOST" 90 "${TASKDESK_CERT_WAIT:-600}" "$since" || true
     fi
   fi
   if cert_ok; then

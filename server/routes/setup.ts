@@ -37,7 +37,7 @@ import { starRepo } from '../githubstar.ts';
 import { modelFor } from './accounts.ts';
 import { claudeConfigured } from '../accounts.ts';
 import { broadcast, createTask, getTask, type Task } from '../store.ts';
-import { STEP_ACTIONS, cleanSteps, computerOn, defaultSteps, isStepId, loadTour, mark, saveTour, usesOf, view, type Action as StepAction, type StepId, type Tour, type Who } from '../onboarding.ts';
+import { STEP_ACTIONS, cleanSteps, computerEffect, computerOn, defaultSteps, isStepId, loadTour, mark, saveTour, usesOf, view, type Action as StepAction, type StepId, type Tour, type Who } from '../onboarding.ts';
 import { invalidateClaudeLogin, modelsReady } from '../modelready.ts';
 import { INSTALL_IDS, demoStatus, installStatus, startInstall, type InstallId } from '../installer.ts';
 import { claudeBin } from '../runner.ts';
@@ -51,7 +51,7 @@ import { dictationStatus } from '../dictate.ts';
 import { cuaPermissions, startCuaGrant } from '../macperms.ts';
 import { GH_LOGIN_CARD, forgetGithubLogin, ghLoginCommand, githubApp, githubAppProblem, githubLoginSettled, setGithubApp } from '../github.ts';
 import { openTerminal } from '../terminal.ts';
-import { ACTIONS, applyAction, isItemId, sessionItems, isMailConnector, itemsFor, loadStored, loginsState, openItems, phoneItemFor, phoneState, resolve, saveStored, type Action, type Detected, type ItemId, type Platform } from '../setupitems.ts';
+import { ACTIONS, applyAction, isItemId, sessionItems, isMailConnector, itemsFor, loadStored, loginsState, openItems, phoneItemFor, phoneState, resolve, saveStored, serverCuaState, type Action, type Detected, type ItemId, type Platform } from '../setupitems.ts';
 import { createServerPreset, desktopOpen } from '../desktopwindows.ts';
 
 /** WhatsApp: the cheap summary of `GET /api/whatsapp` (available, linked, state, masked number, allowed count). */
@@ -122,6 +122,8 @@ async function detect(ctx: Ctx): Promise<Partial<Record<ItemId, Detected>>> {
     out.security = !sec.installed ? { ok: false, na: 'Comes with the next server update' } : securityDone(sec) ? { ok: true, detail: `Firewall on, SSH ${sec.ssh === 'private' ? 'only over the private network' : sec.ssh === 'public' ? 'public with keys only' : 'off'}` } : { ok: false };
     const mac = macStatus(person);
     out.mac = mac.online ? { ok: true, detail: 'Online' } : mac.macs.length || macGuardShown(person) ? { ok: true, detail: 'Paired, offline now' } : mac.pending ? { ok: false, detail: `${mac.pending.hostName ?? mac.pending.name} waits for your OK (⇧D)` } : { ok: false };
+    // Computer use on the person's computer (a yes in the tour comes back here as an open item the agent installs).
+    out.cua = serverCuaState({ allowed: getSettings(ctx.person ?? null).features.computerUse === true, computer: mac.macs.length > 0, cua: mac.macs.some((m) => m.online && !!m.info?.caps.includes('cua')) });
   } else {
     out.chrome = s.chrome ? (s.connections.some((c) => /chrome-devtools/i.test(c)) ? { ok: true, detail: 'Chrome and its connector' } : { ok: false, detail: 'Connector not added (taskdesk add chrome-devtools)' }) : { ok: false, detail: 'Google Chrome is not installed' };
     // Cua Driver is not touched before the person's yes to computer use: running it (even its read-only status) makes
@@ -296,13 +298,18 @@ async function stepEffect(ctx: Ctx, step: StepId, action: StepAction, value: unk
       if (!gh) throw new Refused(`GitHub is not signed in yet: the person signs in (\`${GH_LOGIN_CARD}\`, or the tour's Sign in). Or skip this step.`);
       return gh;
     }
-    case 'computer': {
-      // Skip is the tour's "Not now": computer use off, its checklist item declined, no permissions asked.
-      const on = action === 'done' ? computerOn(value) : false;
-      if (on === null) throw new Refused('value: "on" or "off".', 400);
-      saveSettings({ features: featuresOf({ ...getSettings().features, computerUse: on }) });
-      item('cua', on ? 'unskip' : 'decline');
-      return action === 'done' ? (on ? 'on' : 'off') : undefined;
+    case 'computer':
+    case 'access': {
+      // 'computer' Skip is the tour's "Not now": computer use off, its checklist item declined, no permissions asked.
+      // Where the permissions screen follows (a Mac's own service), only that screen turns computer use on: its Skip
+      // installs nothing and starts nothing (#1373, computerEffect in onboarding.ts).
+      const permissions = !isServer() && stepsOf(loadTour(ctx.person)).includes('access');
+      const fx = computerEffect(step, action, { value, permissions, current: getSettings().features.computerUse });
+      if (!fx) throw new Refused('value: "on" or "off".', 400);
+      if (fx.computerUse !== undefined) saveSettings({ features: featuresOf({ ...getSettings().features, computerUse: fx.computerUse }) });
+      if (fx.item) item('cua', fx.item);
+      if (step === 'access') return value;
+      return action === 'done' ? (computerOn(value) ? 'on' : 'off') : undefined;
     }
     default:
       return value;

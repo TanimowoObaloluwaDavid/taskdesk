@@ -1132,7 +1132,7 @@ export function register(router: Router) {
           // A task that waits for a usage limit goes on at once on the new model.
           if (task.pending === 'limit' && !isRunning(task.id)) {
             updateTask(task.id, { limitResetsAt: null });
-            void send(task.id, `${userName()} moved this task to ${modelLabel(p, model)} after the usage limit. Continue where you stopped.`, 'continue', 'system');
+            void send(task.id, `${userName()} moved this task to ${modelLabel(p, model)}${task.limitNoModel ? '' : ' after the usage limit'}. Continue where you stopped.`, 'continue', 'system');
           }
           return json(res, 200, { ok: true });
         }

@@ -63,8 +63,8 @@ data class TaskItem(
     val limitNoModel: Boolean? = null,
 ) : ViewTask, PeopleTask {
     @Serializable data class PriorityMark(val at: Double = 0.0, val until: Double? = null)
-    /** One page of the preview: a task's file (`/preview/…`) or a web address, the agent's label, when (ms). */
-    @Serializable data class PreviewRef(val url: String = "", val label: String = "", val at: Double = 0.0)
+    /** One page of the preview: a task's file (`/preview/…`) or a web address, the agent's label, when (ms); `path`: a file preview's file or folder on the server (server/tools.ts `sourcePath`; older servers leave it out). */
+    @Serializable data class PreviewRef(val url: String = "", val label: String = "", val at: Double = 0.0, val path: String? = null)
     @Serializable data class PlaceWait(val since: Double = 0.0, val reason: String = "")
     /** One item of a Bot's work list. `status`: backlog | doing | done. */
     @Serializable data class WorkItem(val id: String = "", val title: String = "", val status: String = "backlog", val note: String? = null, val from: String? = null, val url: String? = null, val createdAt: Double = 0.0, val updatedAt: Double = 0.0, val doneAt: Double? = null)

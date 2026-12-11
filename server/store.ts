@@ -31,7 +31,9 @@ export type Status = 'working' | 'input' | 'archived';
 // Why a task in "Needs input" waits: a question, finished work, a stop, an error or a plain reply.
 export type Pending = 'ask' | 'done' | 'reply' | 'stopped' | 'error' | 'limit' | null;
 
-export type TaskPreview = { url: string; label: string; at: number };
+/** `path`: the file or folder on the server a file preview shows (`ui` open_artifact `path`), so the phone apps can
+ *  open the preview when the person taps that path as a link (#1413). */
+export type TaskPreview = { url: string; label: string; at: number; path?: string };
 
 export type Task = {
   id: string;
@@ -1006,7 +1008,8 @@ export function setMailDelivered(taskId: string, eventId: string, delivered: Mai
 }
 
 /** A page the agent showed in the preview: newest first, one entry per address, at most 8. */
-export function addPreview(list: TaskPreview[] | undefined, url: string, label: string, at = Date.now()): TaskPreview[] {
+export function addPreview(list: TaskPreview[] | undefined, url: string, label: string, at = Date.now(), file?: string): TaskPreview[] {
   const old = (list ?? []).find((p) => p.url === url);
-  return [{ url, label: label || old?.label || '', at }, ...(list ?? []).filter((p) => p.url !== url)].slice(0, 8);
+  const where = file ?? old?.path;
+  return [{ url, label: label || old?.label || '', at, ...(where ? { path: where } : {}) }, ...(list ?? []).filter((p) => p.url !== url)].slice(0, 8);
 }

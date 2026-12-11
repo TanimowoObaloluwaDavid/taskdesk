@@ -38,6 +38,28 @@ test('ui open_artifact keeps the page on the task; other actions do not', async 
   assert.deepEqual(store.getTask(t.id)!.previews?.map((p) => [p.url, p.label]), [['https://host.tailXXXX.ts.net:5701/', 'Pricing']]);
 });
 
+test('a file preview keeps its absolute path for the phone apps (#1413)', async () => {
+  const t = store.createTask({ prompt: 'x', cwd: dir, model: 'opus' });
+  fs.mkdirSync(path.join(dir, 'site'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'site', 'index.html'), '<p>hi</p>');
+  const ui = taskdeskTools(t.id, () => ({ ask: null, done: null }) as never).find((x) => x.name === 'ui')!;
+  await ui.handler({ action: 'open_artifact', path: 'site/index.html' });
+  const [p] = store.getTask(t.id)!.previews!;
+  assert.match(p.url, /^\/preview\/[^/]+\/index\.html$/);
+  assert.equal(p.path, path.join(dir, 'site', 'index.html'));
+  // The same page again by its URL keeps the path; a web page has none.
+  assert.equal(store.addPreview([p], p.url, '', 5)[0].path, p.path);
+  assert.equal(store.addPreview(undefined, 'https://a.example.com/', '', 1)[0].path, undefined);
+});
+
+test('sourcePath: file:// off and decoded, relative from the task folder', async () => {
+  const { sourcePath } = await import('./tools.ts');
+  assert.equal(sourcePath('file:///tmp/My%20Site/index.html'), '/tmp/My Site/index.html');
+  assert.equal(sourcePath('file://localhost/tmp/a.html'), '/tmp/a.html');
+  assert.equal(sourcePath('out/a.html', '/srv/work'), '/srv/work/out/a.html');
+  assert.equal(sourcePath('/abs/a.html', '/srv/work'), '/abs/a.html');
+});
+
 test('previewName and previewAgo', () => {
   assert.equal(previewName({ url: 'https://x', label: ' Pricing ' }), 'Pricing');
   assert.equal(previewName({ url: 'https://host.tailXXXX.ts.net:5701/ui/', label: '' }), 'host:5701/ui/');

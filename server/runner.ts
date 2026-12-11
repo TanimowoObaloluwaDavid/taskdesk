@@ -44,7 +44,8 @@ import { PER_SESSION, personAllServers, personNamedServers, personSessionMcp, pi
 import { proxyServer } from './mcpproxy.ts';
 import { cardTexts, echoesCard } from './cardecho.ts';
 import { computerCua, computerPlatform, execOnMac, liveComputerPlatform, macAwayFor, macGraceMs, macCanSpawn, macConnected, macStatus, onMacReady } from './macchannel.ts';
-import { CUA_CONNECTORS, CUA_OFF_TOOLS, CUA_SERVER_NAMES } from './computercua.ts';
+import { CUA_CONNECTORS, CUA_OFF_TOOLS, CUA_SERVER_NAMES, localCuaReady } from './computercua.ts';
+import { cuaPermissions } from './macperms.ts';
 import { computerUseOn } from '../web/features.ts';
 import { claudeRun } from '../web/modeloptions.ts';
 import { CLOSE_WAIT_MS, clearClosing, closingNote, closingNow, continueNote, markClosing, parseWips, touchedOf, wipAllScript, wipLines, type WipAt } from './closing.ts';
@@ -52,9 +53,9 @@ import { browserExpected, browserFor, browserReady, macOnline, onHandBack, profi
 import { MCP_TOKEN_HEADER, issuedMcpToken, mcpTokenFor, personHome, restoreMcpToken } from './authz.ts';
 import { afterTurnHandover } from './handover.ts';
 import { taskVaults } from './vaultmcp.ts';
-import { accountProblemHit, accountReadyFor, claudeRoomFor, accountWorked, checkCappedAccounts, claudeConfigured, claudeLogin, loginFor, placeClaudeToken, sharedLogin, placeGhToken, serverAccountReady, serverLimitHit, serverTokenRejected } from './accounts.ts';
+import { accountProblemHit, accountReadyFor, claudeRoomFor, accountWorked, checkCappedAccounts, claudeConfigured, claudeLogin, hasClaudeAccount, loginFor, placeClaudeToken, sharedLogin, placeGhToken, serverAccountReady, serverLimitHit, serverTokenRejected } from './accounts.ts';
 import { AUTH_ERROR, accountProblem, autoSwitchOn } from './serveraccounts.ts';
-import { loginFailure } from './loginfail.ts';
+import { NO_MODEL_TEXT, loginFailure } from './loginfail.ts';
 import { caps, hubName, isServer } from './mode.ts';
 import { boxFor, incognitoAvailable, INCOGNITO_CONTINUE, INCOGNITO_HOME, INCOGNITO_ONLY_HERE, INCOGNITO_UPLOADS } from './incognito.ts';
 import { privateMacServers, privateMode, privateServers, privateSettings } from './private.ts';
@@ -98,7 +99,7 @@ import {
   syncAsking,
   updateTask,
 } from './store.ts';
-import { cancelVoice, joinVoice, retriedForAgent, retryVoice, taskVoiceFiles, voiceForAgent, voiceGate, voiceMeta } from './voice.ts';
+import { STOPPED, cancelVoice, joinVoice, retriedForAgent, retryVoice, taskVoiceFiles, voiceForAgent, voiceGate, voiceMeta } from './voice.ts';
 import { approvedNote, checkApprovals, POLL_MS, type ApprovalDeps } from './approval.ts';
 import { resolveClaude } from './claudebin.ts';
 import { heavyHooks, heavyInput, heavyOn, heavyPoll } from './heavy.ts';
@@ -112,6 +113,8 @@ const JUDGE_TIMEOUT_MS = Number(process.env.TASKDESK_JUDGE_TIMEOUT_MS) || 3 * 60
 const judging = new Map<string, AbortController>();
 /** When the person last pressed Stop on a task: an orchestrator decision from before it is dropped. */
 const stoppedAt = new Map<string, number>();
+/** The task was stopped after `at`: a voice message (or one waiting behind it) sent before that is not read by a session. */
+const stoppedSince = (taskId: string, at: number) => (stoppedAt.get(taskId) ?? 0) > at;
 /** Who stopped a task (activity.ts), for its "Stopped" row. */
 const stoppedBy = new Map<string, ActBy>();
 
@@ -1076,14 +1079,24 @@ export async function send(taskId: string, text: string, mode: Mode, by: UserBy 
       text = joinVoice(typed, r.text);
       patchEvent(taskId, ev.id, { text, voice: voiceMeta(opts.voice, r) });
       forAgent = voiceForAgent(typed, r, opts.voice.id);
-      // Nothing was said and nothing typed: nothing for the agent.
-      if (!forAgent.trim()) {
-        if (!running.has(taskId) && getTask(taskId)?.status === 'working' && !getTask(taskId)?.busy) updateTask(taskId, was);
-        return;
-      }
     }
     task = getTask(taskId);
     if (!task) return;
+    // Stopped while it was transcribed or waited (`stop` ended the transcription, STOPPED): like the messages a stop
+    // leaves unread in a turn, no session reads it (the chat keeps it; Transcribe again sends it). A task still
+    // Working for it stops now.
+    if (stoppedSince(taskId, ev.at)) {
+      if (!running.has(taskId) && task.status === 'working' && !task.busy) {
+        stoppedRow(taskId);
+        updateTask(taskId, { status: 'input', pending: 'stopped' });
+      }
+      return;
+    }
+    // Nothing was said and nothing typed: nothing for the agent.
+    if (!forAgent.trim()) {
+      if (!running.has(taskId) && task.status === 'working' && !task.busy) updateTask(taskId, was);
+      return;
+    }
     return deliver(task, ev, text, forAgent, mode, by, askId, from, opts);
   }
   const from = by === 'person' && isMultiplayer() ? (opts.person ?? currentPerson()) : null;
@@ -1130,9 +1143,11 @@ export function retryVoiceMessage(taskId: string, evId: string): string | null {
   // The text of a failed or empty voice message is only the typed part; the agent read something of it when the
   // transcription failed (the note with the audio's path) or when text was typed with it.
   const typed = ev.text;
-  const told = v.state === 'failed' || !!typed.trim();
+  // A message the task's Stop ended (STOPPED) reached no session, not even its typed part.
+  const told = v.error === STOPPED ? false : v.state === 'failed' || !!typed.trim();
   patchEvent(taskId, ev.id, { voice: voiceMeta(v) });
   const gate = voiceGate(taskId, v.id);
+  const asked = Date.now();
   void (async () => {
     await gate.before;
     const r = await gate.result!;
@@ -1140,7 +1155,7 @@ export function retryVoiceMessage(taskId: string, evId: string): string | null {
     patchEvent(taskId, ev.id, { text, voice: voiceMeta(v, r) });
     const task = getTask(taskId);
     const forAgent = task?.incognito ? (r.state === 'done' ? r.text.trim() : '') : retriedForAgent(typed, r, v.id, told);
-    if (!task || !forAgent || task.status === 'archived') return;
+    if (!task || !forAgent || task.status === 'archived' || stoppedSince(taskId, asked)) return;
     // As Taskdesk's own message, linked to no chat row: the person's message keeps its place (rewind, fork) and
     // answers no card a second time.
     await deliver(task, ev, text, forAgent, ev.mode, 'system', undefined, null, { unlinked: true });
@@ -1718,7 +1733,12 @@ async function taskServers(task: Task, run: Run, owner: Person | null, remote: b
   }
   // Computer use turned off (Settings › Features, the first-start question): no Cua Driver, so nothing asks the computer
   // for its permissions (CUA_OFF_TOOLS also keeps a session that reads its own connector list away from it).
-  if (!computerUseOn(getSettings(owner?.id ?? null).features)) {
+  // A Mac's own service: this Mac's Cua Driver only once both its permissions are on. A session that starts it without
+  // them starts its daemon, which opens Cua Driver's setup window and the macOS Accessibility prompt, and again after
+  // each kill or "Deny" (#1373). The permissions screen, the setup chat or `cua-driver permissions grant` asks for them.
+  const on = computerUseOn(getSettings(owner?.id ?? null).features);
+  const localCua = on && !isServer() && process.platform === 'darwin' && CUA_SERVER_NAMES.some((n) => n in servers || !!mcp.servers?.[n]);
+  if (!on || (localCua && !localCuaReady({ on, perms: await cuaPermissions().catch(() => null) }))) {
     for (const name of CUA_SERVER_NAMES) {
       delete servers[name];
       if (mcp.servers) delete mcp.servers[name];
@@ -3408,10 +3428,14 @@ async function settleTurn(taskId: string, run: Run) {
   // Multiplayer: no account of the owner was usable when the turn started (all limited or broken). Treat it like a
   // Claude limit so the task moves to another ready subscription right away (and back to Claude later);
   // without a ready fallback it waits in pending: 'limit' and resumes as soon as a Claude account works again.
+  // The owner has no Claude account at all (a fresh server, tour skipped): "no model connected", never a usage limit
+  // (#1336).
+  let noAccount = false;
   if (onServerClaude && isMultiplayer() && !outcome.limit && outcome.error?.endsWith(NO_ACCOUNT)) {
     crashTries.delete(taskId);
     accountHandled = true;
-    outcome.limit = { text: 'No Claude account is usable right now (all limited, past their usage cap or broken).', resetsAt: null };
+    noAccount = !hasClaudeAccount(task.owner ?? null);
+    outcome.limit = { text: noAccount ? NO_MODEL_TEXT : 'No Claude account is usable right now (all limited, past their usage cap or broken).', resetsAt: null };
     outcome.error = null;
   }
   if (outcome.limit) {
@@ -3448,8 +3472,9 @@ async function settleTurn(taskId: string, run: Run) {
         return;
       }
     }
-    addEvent(taskId, { kind: 'status', text: `${outcome.limit.text} Switch the account or provider (⇧A) to go on.` });
-    updateTask(taskId, { status: 'input', pending: 'limit', limitResetsAt: outcome.limit.resetsAt, limitLogin: loginFailed && !failure?.noModel, limitNoModel: !!failure?.noModel });
+    const noModel = noAccount || !!failure?.noModel;
+    addEvent(taskId, { kind: 'status', text: noModel ? outcome.limit.text : `${outcome.limit.text} Switch the account or provider (⇧A) to go on.` });
+    updateTask(taskId, { status: 'input', pending: 'limit', limitResetsAt: outcome.limit.resetsAt, limitLogin: loginFailed && !noModel, limitNoModel: noModel });
     run.keepFresh = true;
     if (onServerClaude && !outcome.limit.partial) resumeOnServerAccount();
     return;
@@ -4014,6 +4039,9 @@ export function stop(taskId: string, by?: ActBy) {
   else stoppedBy.delete(taskId);
   // After a turn the orchestrator may be deciding (no run then): the stop ends it and afterTurn respects it.
   stoppedAt.set(taskId, Date.now());
+  // A voice message still transcribing (#1301): its transcription ends now (the engine stops, as with Cancel), and
+  // `send` hands it to no session (stoppedSince); the bubble says Stopped and offers Transcribe again.
+  for (const e of getEvents(taskId)) if (e.kind === 'user' && e.voice?.state === 'pending') cancelVoice(e.voice.id, STOPPED);
   judging.get(taskId)?.abort();
   const run = running.get(taskId);
   if (!run) return;
@@ -4883,7 +4911,9 @@ export function resumeLimited(to: { provider: string; model: string }, move = fa
     // An automatic task on OpenRouter gets the open model of its tier (openmodels.ts): simple work the cheap one.
     const model = !same && t.route && p.kind === 'openrouter' ? openModel(t.route.pick === 'sonnet' ? 'cheap' : 'best') : to.model;
     updateTask(t.id, { limitResetsAt: null, ...(same ? {} : { provider: p.id, model, limitFrom: from }) });
-    void send(t.id, same && note ? note : same ? `The ${p.kind === 'claude' ? 'Claude account' : 'provider'} was switched after the usage limit. Continue where you stopped.` : `${ownerName(t)} moved this task to ${p.name} after the usage limit. Continue where you stopped.`, 'continue', 'system');
+    // No model was connected at all (#1361): no usage limit to name.
+    const why = t.limitNoModel ? '' : ' after the usage limit';
+    void send(t.id, same && note ? note : same ? `The ${p.kind === 'claude' ? 'Claude account' : 'provider'} was switched${why}. Continue where you stopped.` : `${ownerName(t)} moved this task to ${p.name}${why}. Continue where you stopped.`, 'continue', 'system');
     n++;
   }
   return n;
@@ -4947,7 +4977,7 @@ export async function resumeOnFallback(): Promise<number> {
       const back = backOf(cur, from, to);
       updateTask(cur.id, { provider: to.id === 'claude' ? undefined : to.id, model, limitResetsAt: null, limitFrom: back ?? null });
       activity(cur.id, 'provider', `Moved from ${from.name} to ${to.name}${model ? ` (${model})` : ''}: ${to.name} has room${back ? `; back to ${getProvider(back.provider).name} when it has room` : ''}`);
-      void send(cur.id, `${to.name} has room while ${from.name} is at its usage limit. Taskdesk moved this task to ${to.name}. Continue where you stopped.`, 'continue', 'system');
+      void send(cur.id, `${cur.limitNoModel ? `${to.name} is connected now.` : `${to.name} has room while ${from.name} is at its usage limit.`} Taskdesk moved this task to ${to.name}. Continue where you stopped.`, 'continue', 'system');
       n++;
     } finally {
       fallbackChecking.delete(t.id);

@@ -599,7 +599,9 @@ ipcMain.on('app:lang', (e, lang) => {
   if (i18n.setLang(next)) menu();
 });
 // SERVER = DESKTOP = MOBILE (server/track.ts): the page reads this app's channel and, with the server's, sets both together.
-ipcMain.handle('update:channel', (e) => (fromTaskdesk(e) ? updater.updateChannel({ write: true }) : null));
+// Read only: the web app asks at every start (the device's version and channel, #1099). Writing a missing channel file
+// here made it `stable` before the first update check could set a new Beta install to beta (firstChannel).
+ipcMain.handle('update:channel', (e) => (fromTaskdesk(e) ? ownChannel.get() : null));
 // Settings shows this app's version next to the server's: { version, build, label } (appversion.cjs).
 ipcMain.handle('app:version', (e) => (fromTaskdesk(e) ? appVersion.readShown(app) : null));
 ipcMain.handle('update:set-channel', (e, channel) => {
@@ -697,6 +699,8 @@ let showingOffline = false;
 // File › Change Server… shows the start page with no retry waiting: its Cancel (and Esc) must still load the server again.
 let changingServer = false;
 let lastKickstart = 0;
+// While the app's own service starts, a quick look every second whether it answers (stopWatchStart, scheduleRetry).
+let startWatch = null;
 const PROBE_MS = 6000;
 const LOAD_MS = 30_000;
 // What a start with no internet yet used to leave behind as an empty window, and what does it now (connect.cjs):
@@ -736,6 +740,20 @@ function scheduleRetry(reason) {
   attempt += 1;
   showOffline(connect.pageState({ url: URL, reason, nextAt: Date.now() + wait, attempt, mac: MAC, selfService: SELF_SERVICE, privateSide: Boolean(PRIVATE_URL), mesh: MESH }));
   retryTimer = setTimeout(load, wait);
+  // The app's own service on this computer is starting (the first start on a new Mac takes long, #1284): look every
+  // second whether it answers, so the window opens as soon as it does, not at the end of a backoff wait (up to 15 s).
+  stopWatchStart();
+  if (connect.watchesStart(reason)) {
+    startWatch = setInterval(async () => {
+      const up = verifyLocalOwner() && (await fetch(`${URL}/api/version`, { headers: { 'x-taskdesk': '1' }, cache: 'no-store', signal: AbortSignal.timeout(1000) }).then((r) => r.ok, () => false));
+      if (up && retryTimer) {
+        stopWatchStart();
+        // Not a fresh start (that is for the person's Retry, network back, wake): the attempts keep counting, so a
+        // window whose loads keep failing while the service answers leaves the calm start page and shows Retry (#1422).
+        retryNow({ keepAttempts: true });
+      }
+    }, connect.START_WATCH_MS);
+  }
   // The app's own service ran as a child and ended (a crash): start it again (localservice.cjs waits between starts).
   if (reason.kind === 'starting') local?.retry();
   // The local service is not up after a few tries (a login where launchd started it before its files were there):
@@ -744,6 +762,11 @@ function scheduleRetry(reason) {
     lastKickstart = Date.now();
     execFile('launchctl', ['kickstart', `gui/${process.getuid()}/${SERVICE_LABEL}`], () => {});
   }
+}
+
+function stopWatchStart() {
+  clearInterval(startWatch);
+  startWatch = null;
 }
 
 function withTimeout(promise, ms, onTimeout) {
@@ -859,13 +882,19 @@ let joining = false;
 async function joinServer(code) {
   if (!win || joining) return;
   let j;
+  // The app had a server to go back to (File › Change Server…, or a join link while the server's page was open): the
+  // page that says why a join failed keeps Cancel (and Esc), which loads that server again (#1112).
+  const back = changingServer || !showingOffline;
   const fail = (err, value = '') => {
     joining = false;
     if (process.env.TASKDESK_SMOKE === '1') {
-      console.log(`[smoke] join failed: ${err?.message || err}`);
+      // The CI check (scripts/mesh-desktop-check.sh) asks whether the connection of before is still up.
+      const kept = MESH ? `; the connection of before ${meshNode && meshNode.child.exitCode === null ? 'is still up' : 'is down'}` : '';
+      console.log(`[smoke] join failed: ${err?.message || err}${kept}`);
       return void app.exit(1);
     }
-    showOffline({ ...connect.pageState({ url: URL, reason: { kind: 'noservice' }, mac: MAC, selfService: SELF_SERVICE, ask: true }), body: String(err?.message || err), server: value });
+    changingServer = back;
+    showOffline({ ...connect.pageState({ url: URL, reason: { kind: 'noservice' }, mac: MAC, selfService: SELF_SERVICE, ask: true, changing: back }), body: String(err?.message || err), server: value });
   };
   try {
     j = mesh.parseJoin(code);
@@ -875,6 +904,7 @@ async function joinServer(code) {
   joining = true;
   clearTimeout(retryTimer);
   retryTimer = null;
+  stopWatchStart();
   showingOffline = false;
   showOffline({ ...connect.pageState({ url: URL, reason: { kind: 'joining' }, mac: MAC }), host: mesh.serverName(j.target) });
   let node = null;
@@ -885,9 +915,10 @@ async function joinServer(code) {
     // below finds it and it cannot take the port and folder in the middle of the join.
     if (same) await meshStarting?.catch(() => {});
     const prev = same ? MESH.port : null;
+    // The join's own helper takes a port of its own: the running helper of this network keeps its port and stays up
+    // until the join worked. A used or expired code, no network: the person's connection goes on as it was (#1112;
+    // ending it before the join left the app without a connection until it started again).
     const port = await mesh.freePort(prev || mesh.randomPort());
-    // The running helper of the same network holds the state folder: end it first (its logout below needs the folder).
-    if (same) await stopMeshAndWait();
     // A join code always makes a new node, in a fresh folder: the old node's keys there would make the helper ignore
     // the key and stay the old node, as the person it joined as before (#1112). The old folder stays until it worked.
     state = mesh.stateDir(app.getPath('userData'), j.control);
@@ -925,6 +956,8 @@ async function joinServer(code) {
       } catch {}
       await Promise.race([ended, new Promise((r) => setTimeout(r, 2000))]);
     }
+    // The join worked: now the running helper of the same network ends (its logout below needs its folder).
+    if (same) await stopMeshAndWait();
     // The node this computer had on that network (an earlier join, maybe as another person) leaves it, and the new
     // node's folder takes its place. A failed logout does not stop the join: the server then lists the old node.
     if (mesh.hasNode(state)) {
@@ -935,7 +968,8 @@ async function joinServer(code) {
     state = null;
     // A server this app created (Create my server): keep where it is (provider, id; never a token) for "Delete this server".
     const cloud = readSetup()?.cloud;
-    server.writeMesh(SERVER_FILE, { control: j.control, target: j.target, port, cloud });
+    // The same network keeps its proxy port (the page's own storage belongs to its address; free again now).
+    server.writeMesh(SERVER_FILE, { control: j.control, target: j.target, port: prev || port, cloud });
     // Joined and kept in server.json: only now it leaves the list of created servers that wait for a join.
     const kept = server.readCloud(SERVER_FILE);
     if (cloud && kept && kept.provider === cloud.provider && String(kept.id) === String(cloud.id)) createdServers.remove(cloud.provider, cloud.id);
@@ -960,12 +994,15 @@ async function joinServer(code) {
 }
 
 async function load() {
-  if (!win || loading) return;
+  // A join shows its own pages; the connection of before stays up meanwhile but is not loaded over them.
+  if (!win || loading || joining) return;
   loading = true;
   changingServer = false;
   clearTimeout(retryTimer);
   retryTimer = null;
+  stopWatchStart();
   let status = null;
+  let answered = false;
   try {
     await withTimeout(ensureMesh(), connect.MESH_WAIT_MS);
     if (!verifyLocalOwner()) throw new Error('Local service is not ready');
@@ -976,11 +1013,18 @@ async function load() {
     }
     if (!win) return;
     if (!verifyLocalOwner()) throw new Error('Local service is not ready');
+    answered = true;
     await withTimeout(win.loadURL(meshNode ? mesh.firstPage(URL, meshNode.secret) : URL), connect.loadTimeout(attempt), () => win?.webContents.stop());
     attempt = 0;
     showingOffline = false;
     void checkServiceVersion();
-  } catch {
+  } catch (err) {
+    // The service answered the app but the window's own load failed: after a service swap (#1422) Chromium kept a dead
+    // connection to it and every load hung. Drop the window's connections, so the next try opens fresh ones.
+    if (answered) {
+      console.log(`[window] the service answers but the page did not load (${err?.message || err}): new connections`);
+      await session.defaultSession.closeAllConnections().catch(() => {});
+    }
     const reason = connect.reasonOf({ url: URL, online: net.isOnline(), status, mesh: !!MESH });
     // A server elsewhere: look whether the internet itself is gone (netcheck.cjs), so the page says which.
     if (connect.wantsNetCheck(reason, !!MESH)) reason.net = await netReport().catch(() => null);
@@ -1014,9 +1058,9 @@ async function checkServiceVersion() {
 }
 
 /** Try now (Retry button, network back, wake): only while the app waits for the service. */
-function retryNow() {
+function retryNow({ keepAttempts = false } = {}) {
   if (!win || !connect.mayRetry({ loading, waiting: !!retryTimer, changing: changingServer })) return;
-  attempt = Math.min(attempt, 1);
+  if (!keepAttempts) attempt = Math.min(attempt, 1);
   void load();
 }
 
@@ -1814,6 +1858,8 @@ function keepServiceLoaded() {
   }
   const domain = `gui/${process.getuid()}`;
   execFile('launchctl', ['print', `${domain}/${SERVICE_LABEL}`], (missing, out) => {
+    // The app swaps the job right now (localservice.cjs): a second bootstrap meanwhile fails with EIO (#1422).
+    if (missing && local?.busy?.()) return;
     if (missing) {
       execFile('launchctl', ['bootstrap', domain, SERVICE_PLIST], (err) => {
         console.log('[service]', err ? `could not load: ${err.message}` : 'loaded again');
@@ -1840,6 +1886,7 @@ function changeServer() {
   if (!win) return;
   clearTimeout(retryTimer);
   retryTimer = null;
+  stopWatchStart();
   changingServer = true;
   showingOffline = false;
   showOffline({
@@ -1925,6 +1972,7 @@ function openSetup(token, { trusted = true, fresh = false, error = '', tour = fa
   if (!tour) {
     clearTimeout(retryTimer);
     retryTimer = null;
+    stopWatchStart();
     setupOpen = true;
     setupShown = false;
     createShown = false;
@@ -2104,6 +2152,7 @@ function openCreate(preset) {
   if (!win) return;
   clearTimeout(retryTimer);
   retryTimer = null;
+  stopWatchStart();
   setupOpen = true;
   createShown = false;
   createFlow ??= createFlowMod.createFlow({

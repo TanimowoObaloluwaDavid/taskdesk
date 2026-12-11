@@ -1,6 +1,8 @@
 package dev.taskdesk.mobile.ui
 
 import dev.taskdesk.mobile.tr
+import dev.taskdesk.mobile.PreviewSeen
+import dev.taskdesk.mobile.PreviewTap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -237,17 +239,40 @@ fun ChatScreen(
             ?: -1
         if (at >= 0) scope.launch { list.animateScrollToItem(at) }
     }
-    // A page the agent opens (`ui` open_artifact) while the chat is open: beside the chat it shows at once, else a
-    // banner offers it (like the desktop app, which opens it next to the chat). Pages from before the chat opened do not.
+    // The agent's newest page until it is opened on this phone (PreviewSeen, kept per task; #1413): the Preview button
+    // has a dot and an "Open preview" row sits right above the reply box, also when the person comes to the chat later.
+    // A page the agent opens while the chat is open and the preview stands beside it shows there at once (like the
+    // desktop app, which opens it next to the chat).
     val newest = task?.previews?.firstOrNull()
+    var openedAt by remember(task?.id) { mutableStateOf(task?.let { PreviewSeen.seen(ctx, it.id) }) }
+    val previewSince = remember { PreviewSeen.since(ctx) }
+    val unseen = PreviewSeen.unseen(task?.previews.orEmpty(), openedAt, previewSince)
+    fun showPreview(pv: TaskItem.PreviewRef) {
+        val t = task ?: return
+        PreviewSeen.mark(ctx, t.id, pv.at)
+        openedAt = PreviewSeen.seen(ctx, t.id)
+        openPreview?.invoke(pv)
+    }
     var seenAt by remember(task?.id) { mutableStateOf<Double?>(null) }
-    var fresh by remember(task?.id) { mutableStateOf<TaskItem.PreviewRef?>(null) }
     LaunchedEffect(task?.id, newest?.at) {
         val at = newest?.at ?: return@LaunchedEffect
         val seen = seenAt
         seenAt = maxOf(at, seen ?: at)
         if (seen == null || at <= seen || openPreview == null) return@LaunchedEffect
-        if (previewBeside) { fresh = null; openPreview(newest) } else fresh = newest
+        if (previewBeside) showPreview(newest)
+    }
+    // A tapped link in the chat or on a card: a path on the server opens the task's preview of it, or a short note
+    // says it is on the server (#1413); anything else as before (the root's LocalUriHandler, LinkOpening.kt).
+    val outerLinks = androidx.compose.ui.platform.LocalUriHandler.current
+    fun openLink(url: String) {
+        when (val r = PreviewTap.of(url, task?.previews.orEmpty())) {
+            is PreviewTap.Result.Open -> if (openPreview != null) showPreview(r.preview) else runCatching { outerLinks.openUri(url) }
+            PreviewTap.Result.ServerFile -> android.widget.Toast.makeText(ctx, tr("This file is on the server; ask the agent to open it in the preview."), android.widget.Toast.LENGTH_LONG).show()
+            PreviewTap.Result.Other -> runCatching { outerLinks.openUri(url) }
+        }
+    }
+    val chatLinks = remember(task?.id, task?.previews, openPreview, outerLinks) {
+        object : androidx.compose.ui.platform.UriHandler { override fun openUri(uri: String) = openLink(uri) }
     }
     // The open card folds to one line once the person sent something while it stays open (an Explain, a question):
     // their message and the agent's answer show right above it (web/dock.ts sentAfterCard). A tap opens it again.
@@ -256,9 +281,9 @@ fun ChatScreen(
     var cardOpenedAt by remember(task?.id) { mutableStateOf(0) }
     val sentAfter = dock.card?.let { Cards.sentAfterCard(events, it.id) } ?: 0
     val folded = dock.card?.let { Cards.cardFolded(it.id, sent = sentAfter, fold = cardFold, opened = cardOpened, openedAt = cardOpenedAt) } ?: false
-    val openCards = remember(cards) {
+    val openCards = remember(cards, chatLinks) {
         // An Explain folds the card at once, before the service has the click.
-        CardActions(cards.pick, { id, i -> cardFold = id; cards.explain(id, i) }, cards.remindOption, cards.remindStep, cards.run, cards.next, cards.todo, cards.archive, cards.openUrl, cards.openBrowser)
+        CardActions(cards.pick, { id, i -> cardFold = id; cards.explain(id, i) }, cards.remindOption, cards.remindStep, cards.run, cards.next, cards.todo, cards.archive, { url -> if (PreviewTap.of(url, task?.previews.orEmpty()) == PreviewTap.Result.Other) cards.openUrl(url) else chatLinks.openUri(url) }, cards.openBrowser)
     }
     val total = rows.size + (if (dock.card != null) 1 else 0)
     // New rows scroll to the end; a fold, an unfold or a turn of the screen (the same rows) keeps where the chat was.
@@ -268,6 +293,8 @@ fun ChatScreen(
         if (total > 0 && at != scrolledFor) list.animateScrollToItem(total - 1)
         scrolledFor = at
     }
+    // Links inside the chat (Markdown) go through `openLink` (#1413).
+    androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalUriHandler provides chatLinks) {
     Scaffold(
         containerColor = p.bg,
         topBar = {
@@ -299,7 +326,7 @@ fun ChatScreen(
                     else IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("Back")) }
                 },
                 actions = {
-                    if (task != null && openPreview != null) PreviewsButton(task.previews.orEmpty(), fresh != null) { pv -> fresh = null; openPreview(pv) }
+                    if (task != null && openPreview != null) PreviewsButton(task.previews.orEmpty(), unseen != null) { pv -> showPreview(pv) }
                     openBrowser?.let { IconButton(onClick = it) { Icon(Glyphs.Globe, tr("Server browser")) } }
                     if (task != null) {
                         if (task.placeWait != null && !archived) TextButton(onClick = actions.startNow, enabled = !offline) { Text(tr("Start now")) }
@@ -327,7 +354,7 @@ fun ChatScreen(
                                         onClick = { menu = false; actions.priority(true, c.minutes.takeIf { it > 0 }) },
                                     )
                                 }
-                                if (task.busy) DropdownMenuItem(text = { Text(tr("Stop")) }, onClick = { menu = false; actions.stop() })
+                                if (ChatMenu.stops(task)) DropdownMenuItem(text = { Text(tr("Stop")) }, onClick = { menu = false; actions.stop() })
                                 else if (task.pending in setOf("stopped", "error", "limit")) DropdownMenuItem(text = { Text(tr("Resume")) }, onClick = { menu = false; actions.resume() })
                                 if (task.isBot && botSheet != null) DropdownMenuItem(text = { Text(tr("Bot")) }, onClick = { menu = false; working = true })
                                 DropdownMenuItem(text = { Text(tr("Rename")) }, onClick = { menu = false; renaming = true })
@@ -366,6 +393,8 @@ fun ChatScreen(
             Column(Modifier.background(p.bg).navigationBarsPadding().imePadding().fillMaxWidth().wrapContentWidth().widthIn(max = dev.taskdesk.mobile.Wide.READABLE.dp).fillMaxWidth()) {
                 if (error != null) Text(error, color = p.danger, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
                 if (offline) Text(tr("Offline · view only"), color = p.inkFaint, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                // The agent's newest page, until it is opened here (#1413).
+                if (unseen != null && openPreview != null) PreviewPending(unseen, Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) { showPreview(unseen) }
                 // The agent's steps (Claude Code's own list, PlanRules.kt), from two on, while one is open.
                 // Only while the agent works, like the web (web/Chat.tsx): an idle task has no step in progress to show.
                 if (task != null && (task.busy || task.status == "working") && PlanRules.shows(steps)) StepStrip(steps!!, Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
@@ -403,7 +432,6 @@ fun ChatScreen(
         },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-        fresh?.let { pv -> PreviewBanner(pv, open = { fresh = null; openPreview?.invoke(pv) }, dismiss = { fresh = null }) }
         LazyColumn(
             // A wide window (the chat full width, a tablet): a readable line length in the middle (iOS `Readable.width`).
             Modifier.weight(1f).fillMaxWidth().wrapContentWidth().widthIn(max = dev.taskdesk.mobile.Wide.READABLE.dp).fillMaxWidth(),
@@ -501,6 +529,7 @@ fun ChatScreen(
         }
         }
     }
+    }
     if (working && task != null) botSheet?.invoke { working = false }
     if (remindAt && task != null) RemindAtDialog(onPick = { at -> remindAt = false; actions.later(at) }, onDismiss = { remindAt = false })
     if (picking && task != null) {
@@ -579,6 +608,7 @@ private fun EventRow(e: ChatEvent, author: String? = null, onQuote: (Quote) -> U
                             VoiceRules.Note.TRANSCRIBING -> Text(tr("Transcribing…"), style = MaterialTheme.typography.labelSmall, color = p.inkFaint)
                             VoiceRules.Note.EMPTY -> Text(tr("Nothing heard"), style = MaterialTheme.typography.labelSmall, color = p.inkFaint)
                             VoiceRules.Note.CANCELLED -> Text(tr("Cancelled · the agent has the audio"), style = MaterialTheme.typography.labelSmall, color = p.danger)
+                            VoiceRules.Note.STOPPED -> Text(tr("Stopped · not sent to the agent"), style = MaterialTheme.typography.labelSmall, color = p.danger)
                             VoiceRules.Note.FAILED -> Text(tr("Could not transcribe"), style = MaterialTheme.typography.labelSmall, color = p.danger)
                             VoiceRules.Note.TEXT -> {}
                         }

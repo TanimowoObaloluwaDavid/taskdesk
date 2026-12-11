@@ -3,7 +3,7 @@ import { withFace } from "./botface.ts";
 import { BotFace, parseFace } from "./BotFace.tsx";
 import { deferSend, keptKey, RefChips, useAttachments } from "./Attach.tsx";
 import { deleteRef, dropRef, goneRefs, imageRef, insertRef, parseFileLine, refParts } from "./imagerefs.ts";
-import { useVoice, VoiceBar, VoiceHead, VoiceMic, VOICE_CANCEL, VOICE_RETRY, isVoiceCancelKey, isVoiceKey, isVoiceRetryKey } from "./Voice.tsx";
+import { useVoice, VoiceBar, VoiceError, VoiceHead, VoiceMic, VOICE_CANCEL, VOICE_RETRY, isVoiceCancelKey, isVoiceKey, isVoiceRetryKey } from "./Voice.tsx";
 import { cancelableVoice, retryableVoice, type Recording } from "./voice.ts";
 import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { newMarkIndex, readSeen, saveSeen, seenNow } from "./newmark.ts";
@@ -31,7 +31,7 @@ import { record } from "./undo.ts";
 import { isServerMode } from "./mode.ts";
 import { WidgetCard } from "./Widget.tsx";
 import { widgetVersions } from "./widget.ts";
-import { linkChoice, openLink, openLinkAs, previewLink } from "./links.ts";
+import { appPage, linkChoice, openLink, openLinkAs, previewLink } from "./links.ts";
 import { LinkChoicePopup } from "./LinkChoice.tsx";
 import { Lightbox, isVideo, mediaSrc } from "./Lightbox.tsx";
 import { providerCan, useModels } from "./Models.tsx";
@@ -616,9 +616,9 @@ export function LinkChips({ links: all }: { links: Link[] }) {
   if (!links.length) return null;
   // A page of Taskdesk itself (#/settings/connectors, #/todos, …): opens here in the app. As a web link it went to a new
   // window or the server browser, where nothing opened.
-  const own = links.filter((l) => l.url.startsWith("#/"));
+  const own = links.filter((l) => appPage(l.url));
   if (own.length) {
-    const rest = links.filter((l) => !l.url.startsWith("#/"));
+    const rest = links.filter((l) => !appPage(l.url));
     return (
       <>
         <div className="links">
@@ -1535,6 +1535,9 @@ function RewindDialog({ task, events, start, onClose, onRestored }: {
 export function Chat(props: {
   task: Task;
   events: ChatEvent[] | undefined;
+  /** The chat's load failed and it has no events yet: the error with Try again instead of placeholders (#1322). */
+  loadError?: string;
+  onRetryLoad?: () => void;
   setupSession?: boolean;
   stream: string;
   info: GitInfo | null;
@@ -2768,7 +2771,13 @@ export function Chat(props: {
       >
         <div className="chat-body-wrap">
         <div className="chat-body">
-          {!events ? (
+          {!events && props.loadError ? (
+            <div className="chat-load-failed" role="alert">
+              <strong>{tr("The chat did not load")}</strong>
+              <span>{props.loadError}</span>
+              {props.onRetryLoad && <Button size="sm" onClick={props.onRetryLoad}>{tr("Try again")}</Button>}
+            </div>
+          ) : !events ? (
             <div className="skeleton-lines">
               <div />
               <div />
@@ -3009,7 +3018,7 @@ export function Chat(props: {
             {files.chips}
             {/* The typed text and the files stay in view while recording: they go with the voice message. */}
             {voice.recording && <VoiceBar voice={voice} />}
-            {voice.error && !voice.recording && <div className="voice-error">{voice.error}</div>}
+            <VoiceError voice={voice} />
             <div className="composer-bar">
               <span className="composer-meta">
                 <button

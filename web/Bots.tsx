@@ -283,7 +283,7 @@ function BotLine({ b, sub, pill, when, money: spend, gear, onOpen, onSettings }:
 }
 
 /** All Bots: one card per Bot; with none yet, the templates to start from. */
-export function BotsBoard({ bots: all, now, onOpen, onHire, onSettings, onAssistant }: { bots: BotStats[]; now: number; onOpen: (id: string) => void; onHire: (t?: BotTemplate) => void; onSettings: (id: string) => void; onAssistant: () => void }) {
+export function BotsBoard({ bots: all, archived = [], now, onOpen, onHire, onSettings, onAssistant }: { bots: BotStats[]; archived?: Task[]; now: number; onOpen: (id: string) => void; onHire: (t?: BotTemplate) => void; onSettings: (id: string) => void; onAssistant: () => void }) {
   const tr = useT();
   const bots = all.filter((b) => !b.channel);
   const pa = all.find((b) => b.channel === "whatsapp");
@@ -370,7 +370,45 @@ export function BotsBoard({ bots: all, now, onOpen, onHire, onSettings, onAssist
           ))}
         </>
       )}
+      <ArchivedBots bots={archived} now={now} onOpen={onOpen} />
     </section>
+  );
+}
+
+/** All Bots' last section: the archived Bots (botlist.ts), folded by default; a click opens one (Unarchive is in its chat). */
+function ArchivedBots({ bots, now, onOpen }: { bots: Task[]; now: number; onOpen: (id: string) => void }) {
+  const tr = useT();
+  const [isOpen, toggle] = useGroupFold("bots:archived:");
+  if (!bots.length) return null;
+  const open = isOpen("open");
+  return (
+    <div className="bots-group" data-testid="bots-archived">
+      <h2 className="bots-group-head">
+        <button type="button" onClick={() => toggle("open")} aria-expanded={open}>
+          <span className={`chev${open ? " down" : ""}`}>
+            <I.chevron />
+          </span>
+          {tr("Archived")} <span>{bots.length}</span>
+        </button>
+      </h2>
+      {open && (
+        <div className="bots-list">
+          {bots.map((b) => (
+            <div key={b.id} role="button" tabIndex={0} className="bot-line" onClick={() => onOpen(b.id)} onKeyDown={(e) => e.key === "Enter" && onOpen(b.id)}>
+              <span className="bot-face"><BotFace face={b.bot!.face} /></span>
+              <span className="bot-line-name">
+                <b>{b.bot!.name}</b>
+                <span className="bot-sub">{tr(LEVELS[b.bot!.level])}</span>
+              </span>
+              <span className="bot-line-metric" title={b.bot!.job}>{b.bot!.job}</span>
+              <span className="bot-line-pill"><Badge className="bot-pill">{tr("Archived")}</Badge></span>
+              <span className="bot-line-num"><span className="bot-sub">{agoText(b.archivedAt ?? b.updatedAt, now)}</span></span>
+              <span />
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 

@@ -233,6 +233,13 @@ export function buildsLine(b) {
 
 /** Release notes from commit subjects: "- subject" lines, the PR number kept as a link GitHub renders. */
 export const notesFromCommits = (subjects) => subjects.length ? subjects.map((s) => `- ${s}`).join('\n') : '- No changes since the last beta.'
+/** The closing lines of release notes: thanks to everyone whose commits are in the release (GitHub logins of the
+ *  squash-merged PRs' authors, bots left out, each once, A-Z) and the star sentence. Nothing that rewards a star. */
+export const thanksLines = (logins) => {
+  const people = [...new Set(logins.filter((l) => l && !/\[bot\]$|-bot$/i.test(l)))].sort((a, b) => a.localeCompare(b))
+  const thanks = people.length ? `Thanks to everyone who contributed to this release: ${people.map((l) => `@${l}`).join(', ')}.` : ''
+  return [thanks, 'If Taskdesk is useful to you, a star helps other people find it.'].filter(Boolean).join('\n\n')
+}
 
 export const hoursSince = (iso, now = Date.now()) => iso ? Math.round((now - Date.parse(iso)) / 36e5) : null
 

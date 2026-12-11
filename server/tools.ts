@@ -788,7 +788,10 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
         // Kept on the task (also the person's own other tasks), so a closed preview opens again from the details panel.
         const target = getTask(args.taskId ?? taskId);
         const file = args.action === 'open_artifact' ? fileTarget(args.url, args.path) : undefined;
+        // The file's absolute path, kept with the preview: a tap on that path in the phone's chat opens it (#1413).
+        let filePath: string | undefined;
         if (file) {
+          filePath = sourcePath(file, getTask(taskId)?.cwd);
           // A file of the agent's: Taskdesk serves it (preview.ts), at an address of its own origin.
           try {
             args.url = await filePreviewUrl(taskId, file);
@@ -799,7 +802,7 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
         }
         // Taskdesk's own Settings (`#/settings/<section>`) opens beside the chat: no preview to keep, no page card.
         const ownSettings = args.action === 'open_artifact' && !!args.url?.startsWith('#/settings');
-        if (args.action === 'open_artifact' && args.url && !ownSettings && target && (!multi || target.owner === owner)) updateTask(target.id, { previews: addPreview(target.previews, args.url, args.label ?? '') });
+        if (args.action === 'open_artifact' && args.url && !ownSettings && target && (!multi || target.owner === owner)) updateTask(target.id, { previews: addPreview(target.previews, args.url, args.label ?? '', Date.now(), filePath) });
         // A page card in the chat (C3, like Claude's): which page the agent opened and where, with Open. Older apps
         // show it as an activity row with the same text.
         if ((args.action === 'open_artifact' || args.action === 'open_browser') && args.url && !ownSettings && target && (!multi || target.owner === owner)) pageRow(target.id, args.url, args.label ?? '', args.action === 'open_browser' ? 'browser' : 'preview');
@@ -842,6 +845,18 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
 }
 
 /** The chat's page row for a page the agent opened; the same page again right after it adds nothing. */
+/** An open_artifact file as an absolute path: `file://` taken off (and decoded), a relative path from the task's folder. */
+export function sourcePath(file: string, cwd?: string): string {
+  let p = file;
+  if (p.startsWith('file://')) {
+    p = p.slice('file://'.length).replace(/^localhost(?=\/)/, '');
+    try {
+      p = decodeURIComponent(p);
+    } catch {}
+  }
+  return path.isAbsolute(p) || !cwd ? p : path.resolve(cwd, p);
+}
+
 export function pageRow(taskId: string, url: string, label: string, where: 'preview' | 'browser') {
   let host = url;
   try {

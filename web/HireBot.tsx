@@ -7,7 +7,7 @@
 import { BotFace } from "./BotFace.tsx";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useAttachments } from "./Attach.tsx";
-import { useVoice, VoiceBar, VoiceMic, isVoiceKey } from "./Voice.tsx";
+import { useVoice, VoiceBar, VoiceError, VoiceMic, isVoiceKey } from "./Voice.tsx";
 import type { Recording } from "./voice.ts";
 import { api } from "./api.ts";
 import { I } from "./icons.tsx";
@@ -176,6 +176,7 @@ export function HireBot({ start, companies, units, onClose, onBuild }: { start?:
         />
       </label>
       {voice.recording && <VoiceBar voice={voice} />}
+      <VoiceError voice={voice} />
       <WhereRow det={det} setDet={setDet} picker={picker} setPicker={setPicker} companies={companies} units={units} area={tpl?.area} />
       <p className="hire-next" title={tpl ? tr("Its usual setup: {setup}", { setup: meta(tpl) }) : undefined}>
         {tr("Next, in its chat: the Bot shows its plan and asks when to wake up and how much to do alone.")}
