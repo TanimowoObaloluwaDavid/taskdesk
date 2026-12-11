@@ -198,9 +198,9 @@ final class Dictation: ObservableObject {
         stopCapture()
         MediaAudio.shared.end(.dictation) // deactivates unless a video or voice note still plays
         state = .transcribing
-        let lt = liveTranscriber
+        var lt = liveTranscriber
         liveTranscriber = nil
-        let liveFinal = Task { await lt?.finish() ?? "" } // runs while Taskdesk transcribes
+        let liveFinal = Task { [lt] in await lt?.finish() ?? "" } // runs while Taskdesk transcribes
 
         // Nothing said (only silence or room noise): no upload, no error, nothing sent.
         if !heardSpeech && live.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -219,6 +219,7 @@ final class Dictation: ObservableObject {
             // ends first, so two analyzers never run at once, and its text tells German from English.
             engine = .apple
             let heard = await liveFinal.value
+            lt = nil // the live analyzer is finished and released before the next one starts
             do {
                 await LiveText.shared.refreshLanguages(api)
                 let locale = AppleSpeech.locale(chosen: LiveText.shared.locale, heard: heard, languages: LiveText.shared.speechLanguages)
@@ -485,7 +486,9 @@ final class DualLive: LiveTranscriber, @unchecked Sendable {
     static func make(onText: @escaping @Sendable (String) -> Void) async -> LiveTranscriber? {
         let dual = DualLive()
         let de = await LiveSpeech.single(locale: Locale(identifier: "de-DE")) { [weak dual] t in dual?.update("de", t, onText) }
-        let en = await LiveSpeech.single(locale: Locale(identifier: "en-US"), onDevice: false) { [weak dual] t in dual?.update("en", t, onText) }
+        // English through SFSpeechRecognizer, never a second SpeechAnalyzer: iOS allows only a few analyzers at once
+        // ("Maximum number of recognizers reached"), and the final transcription needs one of its own.
+        let en = await RecognizerLive.make(locale: Locale(identifier: "en-US"), onDevice: false) { [weak dual] t in dual?.update("en", t, onText) }
         if de == nil || en == nil { // only one language available: no need to choose
             de?.cancel(); en?.cancel()
             return await LiveSpeech.single(locale: Locale(identifier: de == nil ? "en-US" : "de-DE"), onText: onText)
@@ -689,6 +692,9 @@ final class AnalyzerLive: LiveTranscriber, @unchecked Sendable {
             await group.next()
             group.cancelAll()
         }
+        // Always end the analyzer here (also after the timeout), so it frees its recognizer before the next one starts.
+        await analyzer.cancelAndFinishNow()
+        results?.cancel()
         return lock.withLock { LiveSpeech.join(finalized, volatile) }
     }
 
