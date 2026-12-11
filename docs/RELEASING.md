@@ -162,7 +162,8 @@ gh workflow run promote.yml -f to=stable -f commit=<sha>   # the beta on that co
 
 ## A release
 
-A stable release is made by promotion (above). By hand, without the workflow:
+A stable release is made by promotion (above). How a minor release is driven from the cut-off through the betas and
+tests to stable (roles, phases, lessons): [release-round.md](release-round.md). By hand, without the workflow:
 
 1. On a branch: update `version` in `package.json` (and `ios/project.yml` if needed), move "Unreleased" in `CHANGELOG.md` to a new section `## X.Y.Z (date)`.
 2. Squash-merge it, then tag the merge commit on `master`: `git tag vX.Y.Z && git push origin vX.Y.Z`.
