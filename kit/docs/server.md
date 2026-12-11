@@ -82,7 +82,7 @@ Each person is set up with `sudo scripts/person-gateway.sh td-<person>` (`add-pe
 
 - settings from an older layout move to `~/.config/taskdesk` (`taskdesk _migrate`);
 - `~/.local/bin/taskdesk` points to the kit;
-- `taskdesk-gateway@td-<person>` is on once the person has a `gateway.json` (from `export-to`).
+- `taskdesk-gateway@td-<person>` is on once the person has a `gateway.json` (from `export-to`). A gateway waits up to 5 minutes for a Tailscale address before it listens; while it runs and waits (a fresh server without Tailscale), the script says it is starting instead of failing.
 
 On a single-person server the agents run as the service's own user `taskdesk` and use its gateway. Once `/home/taskdesk/.config/taskdesk/gateway.json` exists, every deploy runs the same script for that user, so `taskdesk-gateway@taskdesk` is enabled and comes back after a restart or a reboot.
 

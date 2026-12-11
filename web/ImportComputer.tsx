@@ -1,7 +1,9 @@
 // Import from your computer (server only; server/computerimport.ts is the design): what the paired computer has
 // (Claude, connectors and keys, memory, CLAUDE.md, git, GitHub, a password export file), a tick box each, then one
 // import. The same list in the welcome tour (a screen after the agent connection) and in Settings › Import from your
-// computer. Keys: S scans again, 1–9 tick a part, ⌘↵ imports. The person's own click only (the server refuses agents).
+// computer. Keys: S scans again, L looks for a password export (on a Mac only then: macOS asks for Downloads, Desktop
+// and Documents, and the row says so before), 1–9 tick a part, ⌘↵ imports. The person's own click only (the server
+// refuses agents).
 import { keyAway } from "./surface.tsx";
 import { Button } from "./ui/parts.tsx";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
@@ -51,12 +53,15 @@ export function ImportComputer({
     setPw({ path: p?.files?.[0]?.path ?? "", vault: p?.vaults?.[0]?.slug ?? "" });
   }, []);
 
-  const doScan = useCallback(() => {
+  const [looking, setLooking] = useState(false);
+  /** `passwords`: also look for a password export in Downloads, Desktop and Documents (on a Mac macOS asks for each). */
+  const doScan = useCallback((passwords = false) => {
     setBusy("scan");
+    setLooking(passwords);
     setError(null);
     setResults(null);
     api
-      .importComputerScan(state?.computer?.id)
+      .importComputerScan(state?.computer?.id, passwords)
       .then(take)
       .catch((e) => setError((e as Error).message))
       .finally(() => setBusy(null));
@@ -111,6 +116,7 @@ export function ImportComputer({
   }), []);
 
   const keys = scan ? partKeys(scan.parts) : {};
+  const lookPart = scan?.parts.find((p) => p.look);
   // The keys, as one function: the tour calls it, else a window listener does.
   const onKey = useRef<(e: KeyboardEvent) => boolean>(() => false);
   onKey.current = (e: KeyboardEvent) => {
@@ -122,6 +128,10 @@ export function ImportComputer({
     if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return false;
     if (e.key.toLowerCase() === "s" && state?.computer?.online && !busy) {
       doScan();
+      return true;
+    }
+    if (e.key.toLowerCase() === "l" && lookPart && state?.computer?.online && !busy && !results) {
+      doScan(true);
       return true;
     }
     const id = (Object.keys(keys) as ImportPartId[]).find((k) => keys[k] === e.key);
@@ -181,7 +191,7 @@ export function ImportComputer({
         title={tr("On {name}", { name: computer.name })}
         note={scan && !compact ? tr("Read {when}: names and counts only. Keys go only into this server's key store.", { when: ago(scan.at) }) : undefined}
         actions={
-          <Button size="sm" disabled={!!busy} tip={tr("Read your computer again · S")} onClick={doScan}>
+          <Button size="sm" disabled={!!busy} tip={tr("Read your computer again · S")} onClick={() => doScan()}>
             {busy === "scan" ? tr("Reading…") : scan ? tr("Scan again") : tr("Scan")} <kbd>S</kbd>
           </Button>
         }
@@ -201,6 +211,10 @@ export function ImportComputer({
                   <kbd>{keys[p.id]}</kbd>
                   <input type="checkbox" checked={ticks.has(p.id)} disabled={!!busy} onChange={() => toggle(p.id)} aria-label={tr("Import {name}", { name: tr(p.title) })} />
                 </label>
+              ) : p.look && !results ? (
+                <Button size="sm" disabled={!!busy} tip={tr("Look in Downloads, Desktop and Documents · L")} onClick={() => doScan(true)}>
+                  {busy === "scan" && looking ? tr("Looking…") : p.look === "again" ? tr("Look again") : tr("Look for an export file")} <kbd>L</kbd>
+                </Button>
               ) : p.here ? (
                 <Badge tone="ok">{tr("Ready here")}</Badge>
               ) : p.guide && onOpen ? (

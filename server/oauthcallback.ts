@@ -48,6 +48,43 @@ export function gatewayRedirect(host: string, person: string, connector: string)
   return `https://${h}/oauth/cb/${encodeURIComponent(person)}/${encodeURIComponent(connector)}`;
 }
 
+// The desktop app joined to the server's Taskdesk network (docs/mesh.md): the server's name there resolves only in the
+// app's own proxy, and a mesh-only server (the install script's default) has no other name a browser can open. The app
+// then receives the provider's answer itself, on a one-shot listener at http://127.0.0.1:<port>/oauth/cb (RFC 8252
+// loopback redirect, electron/oauthcallback.cjs), and hands the full address to POST /api/logins/finish over the
+// network. Only that exact form, a port the app opened (never Taskdesk's own ports), no query, user or fragment.
+export const LOOPBACK_PATH = '/oauth/cb';
+
+/** The loopback redirect a desktop app asked for, normalized, or null for anything else. */
+export function loopbackRedirect(input: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(String(input).trim());
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'http:' || u.hostname !== '127.0.0.1' || u.pathname !== LOOPBACK_PATH) return null;
+  const port = Number(u.port);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535 || OWN_PORTS().has(port)) return null;
+  if (u.username || u.password || u.search || u.hash) return null;
+  return `${u.origin}${u.pathname}`;
+}
+
+/** The full address the desktop app's listener got (code and state, or an error and state), or null. */
+export function loopbackCallback(input: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(String(input).trim());
+  } catch {
+    return null;
+  }
+  if (!loopbackRedirect(`${u.origin}${u.pathname}`) || u.username || u.password || u.hash) return null;
+  if (u.search.length > 8192) return null;
+  const q = u.searchParams;
+  if (!q.get('state') || (!q.get('code') && !q.get('error'))) return null;
+  return `${u.origin}${u.pathname}${u.search}`;
+}
+
 /** The pieces of /oauth/cb/<person>/<connector>?… and the full address the kit gets, or null for anything else. */
 export function gatewayCallback(host: string, pathname: string, search: string): { person: string; connector: string; url: string } | null {
   const m = /^\/oauth\/cb\/([^/]+)\/([^/]+)\/?$/.exec(pathname);

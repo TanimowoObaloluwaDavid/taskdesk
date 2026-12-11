@@ -964,6 +964,15 @@ export function claudeConfigured(person: string | null): boolean {
   return registry().accounts.some((a) => mayUse(a, person) && !a.rejected && !!tokenOf(a));
 }
 
+/**
+ * Has this person any Claude account at all on a shared server (also one that is limited, broken or rejected)? False
+ * on a fresh server before anyone added one: a task then says "no model connected", not "hit its usage limit" (#1336).
+ */
+export function hasClaudeAccount(person: string | null): boolean {
+  if (!mp()) return claudeConfigured(person);
+  return !!person && registry().accounts.some((a) => mayUse(a, person));
+}
+
 function mpLimitHit(account: string | null, resetsAt: number | null, onlyNew: boolean): null {
   if (!account) return null;
   const r = registry();

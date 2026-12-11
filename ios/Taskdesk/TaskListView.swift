@@ -27,6 +27,10 @@ struct TaskListView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var section: Section4 = .input
     @State private var showNew = false
+    /// "Share to…" (SharePicker.swift): something another app shared, for New task or one of my tasks.
+    @State private var showShare = false
+    /// What "Share to…" picked, done once its sheet is gone (New task is a sheet of its own).
+    @State private var afterShare: (() -> Void)?
     @State private var showSettings = false
     @State private var showLogins = false
     @State private var showVault = false
@@ -83,7 +87,7 @@ struct TaskListView: View {
     /// The view a task is in, as a chip: Working falls into Active unless it has its own chip.
     private func chipOf(_ v: Section4) -> Section4 { v == .working && !workingChip ? .input : v }
     /// Active: Needs you, then Working.
-    private var list: [TaskItem] { pins + unpinned(section == .input && !workingChip ? store.needsInput + store.working : store.list(section)) }
+    private var list: [TaskItem] { store.listed(section) }
     /// My Pinned group (web/pins.ts): on top of every view but Archive; its tasks are left out below it.
     private var pins: [TaskItem] { section == .archived || section == .todos ? [] : store.pinnedTasks }
     private func unpinned(_ l: [TaskItem]) -> [TaskItem] { pins.isEmpty ? l : l.filter { !store.isPinned($0) } }
@@ -159,12 +163,34 @@ struct TaskListView: View {
             if new == nil { columns = .all } else if old == nil && chatFullscreen { columns = .detailOnly }
         }
         .sheet(isPresented: $showNew) { NewTaskView { id in open(id) } }
-        // Text, links or files shared from another app (TaskdeskShare): New task with them, as on Android.
+        // Text, links or files shared from another app (TaskdeskShare): "Share to…" picks New task or one of my tasks,
+        // like WhatsApp's chat picker (as on Android). A share while New task is open goes into it (NewTaskView).
         .onChange(of: store.shared, initial: true) { _, s in
-            guard s != nil, !showNew else { return }
+            guard s != nil, !showNew, !showShare else { return }
             showSettings = false; showLogins = false; showVault = false; showMac = false
             tab = .tasks
-            showNew = true
+            showShare = true
+        }
+        .sheet(isPresented: $showShare, onDismiss: {
+            let then = afterShare
+            afterShare = nil
+            if let then { then() } else if store.shared != nil { store.dropShared() }
+        }) {
+            if let s = store.shared {
+                SharePicker(share: s, newTask: {
+                    afterShare = { showNew = true }
+                    showShare = false
+                }, into: { id in
+                    store.sharedInto = Store.SharedInto(task: id, draft: s)
+                    store.shared = nil
+                    afterShare = {
+                        section = chipOf(store.task(id)?.view ?? .input)
+                        open(id)
+                    }
+                    showShare = false
+                }, cancel: { showShare = false })
+                .environmentObject(store)
+            }
         }
         .sheet(isPresented: $showSettings) { SettingsView() }
         .fullScreenCover(isPresented: $showQuickLink) { if let u = QuickLink.url(quickLink) { SafariView(url: u).ignoresSafeArea() } }
@@ -733,16 +759,8 @@ struct TaskListView: View {
             }
     }
 
-    /// Shared server: mine (default), my Bots or everyone's tasks.
-    private var whoseFilter: some View {
-        Picker(tr("Show"), selection: $store.who) {
-            ForEach(Store.Who.allCases, id: \.self) { Text(tr($0.rawValue)).tag($0) }
-        }
-        .pickerStyle(.segmented)
-        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 4, trailing: 0))
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
-    }
+    /// Shared server: mine (default) or everyone's tasks.
+    private var whoseFilter: some View { WhoFilter() }
 
     #if DEBUG
     /// Simulator walkthroughs: `-demoSection working`, `-demoOpen <taskId>`, `-demoNew 1`, `-demoSettings 1`, `-demoMine 1`,
@@ -753,6 +771,25 @@ struct TaskListView: View {
         let d = UserDefaults.standard
         if let s = d.string(forKey: "demoSection"), let v = Section4.allCases.first(where: { "\($0)" == s }) { if v == .todos { tab = todosTab } else { section = chipOf(v) } }
         if let id = d.string(forKey: "demoOpen") { open(id) }
+        // `-demoShare <text>` (with `-demoShareFile <path>`): "Share to…" as after a share from another app; `-demoShareInto
+        // <task id>` then picks that task (SHOTS_ONLY=share).
+        if let text = d.string(forKey: "demoShare"), store.shared == nil {
+            var files: [URL] = []
+            if let f = d.string(forKey: "demoShareFile") {
+                let to = FileManager.default.temporaryDirectory.appendingPathComponent((f as NSString).lastPathComponent)
+                try? FileManager.default.removeItem(at: to)
+                if (try? FileManager.default.copyItem(at: URL(fileURLWithPath: f), to: to)) != nil { files.append(to) }
+            }
+            let share = Store.SharedDraft(text: text, files: files)
+            if let id = d.string(forKey: "demoShareInto") {
+                Task {
+                    try? await Task.sleep(for: .seconds(3))
+                    store.sharedInto = Store.SharedInto(task: id, draft: share)
+                    section = chipOf(store.task(id)?.view ?? .input)
+                    open(id)
+                }
+            } else { store.shared = share }
+        }
         // `-demoCloseWatch 1`: the open task closes when the file `demoCloseNow` turns up in the app's tmp folder, as back,
         // archive or "nothing else needs you" close it (scripts/duo-poses.sh puts it there between pose changes); the file
         // `demoTabNow` switches the tab.
@@ -812,21 +849,7 @@ struct TaskListView: View {
     #endif
 
     /// The views as a segmented control (Active · Later · Archive · Flows), as in iOS.
-    private var picker: some View {
-        Picker(tr("View"), selection: $section) {
-            ForEach(shownChips) { s in Text(label(s)).tag(s) }
-        }
-        .pickerStyle(.segmented)
-        .controlSize(.large)
-        .onChange(of: workingChip) { _, on in
-            if !on && section == .working { section = .input }
-            // The shots' `-demoSection working`: the setting loads after the launch.
-            if on && UserDefaults.standard.string(forKey: "demoSection") == "working" { section = .working }
-        }
-        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 6, trailing: 0))
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
-    }
+    private var picker: some View { ViewChips(section: $section) }
 
     #if DEBUG
     private static var demoRan = false
@@ -908,52 +931,11 @@ struct TaskListView: View {
         }
     }
 
-    /// To-dos, Later and Workflows show only when they hold something (or are the open view).
-    private func chipShown(_ s: Section4) -> Bool {
-        if s == section { return true }
-        switch s {
-        case .todos: return !store.todoEntries.isEmpty
-        case .reminders: return !store.reminders.isEmpty
-        case .workflows: return !store.workflows.isEmpty
-        default: return true
-        }
-    }
+    private var empty: String { Self.emptyNote(section, store) }
 
-    /// The chip names (docs/cards.md: Active · To-dos · Later · Archive · Workflows). Active counts what needs me.
-    private func label(_ s: Section4) -> String {
-        let n: Int
-        switch s {
-        case .input: n = store.needsInput.count
-        case .working: n = store.working.count
-        case .todos: n = store.todoEntries.count
-        case .reminders: n = store.reminders.count
-        case .archived: return tr("Archive")
-        case .workflows:
-            n = store.workflows.count
-        }
-        let name = s == .input ? (workingChip ? tr("Needs you") : tr("Active")) : s == .reminders ? tr("Later") : s == .workflows ? tr("Flows") : tr(s.rawValue)
-        // A segment has no room for a dot: a workflow that needs the person shows as "Flows ●".
-        if attention(s) { return "\(name) ●" }
-        return n > 0 ? "\(name) \(n)" : name
-    }
-
-    /// The chips in view order. A view that needs the person comes right after Needs you, so its dot is never
-    /// off the screen in the one-row list.
-    private var shownChips: [Section4] {
-        let all = (workingChip ? Section4.splitChips : Section4.chips).filter { chipShown($0) }
-        let urgent = all.filter { $0 != .input && attention($0) }
-        guard !urgent.isEmpty else { return all }
-        let rest = all.filter { !urgent.contains($0) }
-        guard let first = rest.first, first == .input else { return urgent + rest }
-        return [first] + urgent + Array(rest.dropFirst())
-    }
-
-    /// A dot on the chip: a workflow needs the person.
-    private func attention(_ s: Section4) -> Bool {
-        s == .workflows && store.workflows.contains(where: \.needsYou)
-    }
-
-    private var empty: String {
+    /// What an empty view says (the list and "Share to…").
+    static func emptyNote(_ section: Section4, _ store: Store) -> String {
+        let workingChip = store.me?.workingChip == true
         switch section {
         case .todos: return tr("No open to-dos. Add one with New to-do; the open ones of your done cards land here too.")
         case .input where workingChip: return store.multiplayer && !store.onlyMine ? tr("Nothing waits for anyone.") : tr("Nothing needs you.")
@@ -1335,5 +1317,88 @@ struct RobotMark: View {
         }
         .frame(width: 16, height: 16)
         .accessibilityHidden(true)
+    }
+}
+
+/// The views as a segmented control (Active · Later · Archive · Flows), as in iOS: the task list's and "Share to…"'s
+/// (SharePicker.swift).
+struct ViewChips: View {
+    @EnvironmentObject var store: Store
+    @Binding var section: Section4
+    private var workingChip: Bool { store.me?.workingChip == true }
+
+    var body: some View {
+        Picker(tr("View"), selection: $section) {
+            ForEach(shownChips) { s in Text(label(s)).tag(s) }
+        }
+        .pickerStyle(.segmented)
+        .controlSize(.large)
+        .onChange(of: workingChip) { _, on in
+            if !on && section == .working { section = .input }
+            // The shots' `-demoSection working`: the setting loads after the launch.
+            if on && UserDefaults.standard.string(forKey: "demoSection") == "working" { section = .working }
+        }
+        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 6, trailing: 0))
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
+
+    /// To-dos, Later and Workflows show only when they hold something (or are the open view).
+    private func chipShown(_ s: Section4) -> Bool {
+        if s == section { return true }
+        switch s {
+        case .todos: return !store.todoEntries.isEmpty
+        case .reminders: return !store.reminders.isEmpty
+        case .workflows: return !store.workflows.isEmpty
+        default: return true
+        }
+    }
+
+    /// The chip names (docs/cards.md: Active · To-dos · Later · Archive · Workflows). Active counts what needs me.
+    private func label(_ s: Section4) -> String {
+        let n: Int
+        switch s {
+        case .input: n = store.needsInput.count
+        case .working: n = store.working.count
+        case .todos: n = store.todoEntries.count
+        case .reminders: n = store.reminders.count
+        case .archived: return tr("Archive")
+        case .workflows:
+            n = store.workflows.count
+        }
+        let name = s == .input ? (workingChip ? tr("Needs you") : tr("Active")) : s == .reminders ? tr("Later") : s == .workflows ? tr("Flows") : tr(s.rawValue)
+        // A segment has no room for a dot: a workflow that needs the person shows as "Flows ●".
+        if attention(s) { return "\(name) ●" }
+        return n > 0 ? "\(name) \(n)" : name
+    }
+
+    /// The chips in view order. A view that needs the person comes right after Needs you, so its dot is never
+    /// off the screen in the one-row list.
+    private var shownChips: [Section4] {
+        let all = (workingChip ? Section4.splitChips : Section4.chips).filter { chipShown($0) }
+        let urgent = all.filter { $0 != .input && attention($0) }
+        guard !urgent.isEmpty else { return all }
+        let rest = all.filter { !urgent.contains($0) }
+        guard let first = rest.first, first == .input else { return urgent + rest }
+        return [first] + urgent + Array(rest.dropFirst())
+    }
+
+    /// A dot on the chip: a workflow needs the person.
+    private func attention(_ s: Section4) -> Bool {
+        s == .workflows && store.workflows.contains(where: \.needsYou)
+    }
+}
+
+/// Shared server: Mine (default) or Everyone's tasks (Store.shown), in the task list and in "Share to…".
+struct WhoFilter: View {
+    @EnvironmentObject var store: Store
+    var body: some View {
+        Picker(tr("Show"), selection: $store.who) {
+            ForEach(Store.Who.allCases, id: \.self) { Text(tr($0.rawValue)).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 4, trailing: 0))
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
     }
 }

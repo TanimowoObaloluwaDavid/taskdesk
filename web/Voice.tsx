@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type VoiceMeta } from "./api.ts";
 import { I } from "./icons.tsx";
 import { Button } from "./ui/parts.tsx";
-import { askSpeechAgain, clock, Recorder, type Recording } from "./voice.ts";
+import { askSpeechAgain, clock, micErrorHere, Recorder, voiceBubble, type Recording } from "./voice.ts";
 import { getLang, translate, useT } from "./i18n.ts";
 
 let speech: Promise<boolean> | null = null;
@@ -93,7 +93,7 @@ export function useVoice(onToggleStop: (r: Recording | null) => void): Voice {
     } catch (e) {
       rec.current = null;
       r.cancel();
-      setError((e as Error).name === "NotAllowedError" ? translate(getLang(), "Allow the microphone for Taskdesk.") : (e as Error).message);
+      setError(micErrorHere(e, (s) => translate(getLang(), s)));
     }
   }, []);
   const stop = useCallback(async () => {
@@ -125,6 +125,10 @@ export const isVoiceKey = (e: { ctrlKey: boolean; altKey: boolean; metaKey: bool
 export const isVoiceRetryKey = (e: { ctrlKey: boolean; altKey: boolean; metaKey: boolean; code: string }) => e.ctrlKey && e.altKey && !e.metaKey && e.code === "KeyT";
 /** ⌘K "Transcribe the voice message again". */
 export const VOICE_RETRY = "taskdesk:voice-retry";
+/** ⌃⌥X in a task: cancel the transcription of its newest voice message still transcribing (Chat.tsx, #1238). */
+export const isVoiceCancelKey = (e: { ctrlKey: boolean; altKey: boolean; metaKey: boolean; code: string }) => e.ctrlKey && e.altKey && !e.metaKey && e.code === "KeyX";
+/** ⌘K "Cancel the transcription". */
+export const VOICE_CANCEL = "taskdesk:voice-cancel";
 
 /** The mic in the box's bar: starts a voice message. */
 export function VoiceMic({ voice }: { voice: Voice }) {
@@ -143,6 +147,13 @@ export function VoiceMic({ voice }: { voice: Voice }) {
       <I.mic />
     </button>
   );
+}
+
+/** The mic's problem as a visible line under the box ("No microphone found …", #1180, #1343): every box with a
+ *  `VoiceMic` shows it, not only the mic's tooltip. */
+export function VoiceError({ voice }: { voice: Voice }) {
+  if (!voice.error || voice.recording) return null;
+  return <div className="voice-error" role="alert">{voice.error}</div>;
 }
 
 /** In place of the text box while recording: delete, the time, the live waveform. The box's send button sends it. */
@@ -167,7 +178,8 @@ export function VoiceBar({ voice }: { voice: Voice }) {
   );
 }
 
-function Bars({ levels }: { levels: number[] }) {
+/** The live waveform of a recording (the reply box's recording bar, Settings › Voice › Test). */
+export function Bars({ levels }: { levels: number[] }) {
   const shown = levels.slice(-72);
   return (
     <span className="voice-wave" aria-hidden="true">
@@ -235,11 +247,24 @@ function StillWave({ id, seconds, done = 0 }: { id: string; seconds: number; don
 }
 
 /** The head of a voice message in the chat: mic, waveform, length, and where the text is. `onRetry`: "Transcribe
- *  again" on a message whose transcription failed or heard nothing (the service transcribes the saved recording). */
-export function VoiceHead({ voice, onRetry }: { voice: VoiceMeta; onRetry?: () => Promise<unknown> }) {
+ *  again" on a message whose transcription failed or heard nothing (the service transcribes the saved recording).
+ *  `onCancel`: Cancel while it transcribes (the engine stops, the agent gets the audio, the task goes on; #1238). */
+export function VoiceHead({ voice, onRetry, onCancel }: { voice: VoiceMeta; onRetry?: () => Promise<unknown>; onCancel?: () => Promise<unknown> }) {
   const tr = useT();
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const cancel = () => {
+    if (!onCancel || cancelling) return;
+    setCancelling(true);
+    setCancelError(null);
+    onCancel()
+      .catch((e) => setCancelError((e as Error).message))
+      .finally(() => setCancelling(false));
+  };
+  const look = voiceBubble(voice);
+  const canCancel = !!onCancel && look.action === "cancel";
   const retry = () => {
     if (!onRetry || retrying) return;
     setRetrying(true);
@@ -248,7 +273,7 @@ export function VoiceHead({ voice, onRetry }: { voice: VoiceMeta; onRetry?: () =
       .catch((e) => setRetryError((e as Error).message))
       .finally(() => setRetrying(false));
   };
-  const canRetry = !!onRetry && (voice.state === "failed" || voice.state === "empty") && voice.id !== "local";
+  const canRetry = !!onRetry && look.action === "retry";
   const state =
     voice.state === "pending" ? (
       <span className="voice-state pending">
@@ -256,6 +281,10 @@ export function VoiceHead({ voice, onRetry }: { voice: VoiceMeta; onRetry?: () =
       </span>
     ) : voice.state === "empty" ? (
       <span className="voice-state">{tr("Nothing heard")}</span>
+    ) : look.note === "cancelled" ? (
+      <span className="voice-state bad">{tr("Cancelled · the agent has the audio")}</span>
+    ) : look.note === "stopped" ? (
+      <span className="voice-state bad">{tr("Stopped · not sent to the agent")}</span>
     ) : voice.state === "failed" ? (
       <span className="voice-state bad" data-tip={voice.error}>
         {tr("Could not transcribe · the agent has the audio")}
@@ -286,6 +315,19 @@ export function VoiceHead({ voice, onRetry }: { voice: VoiceMeta; onRetry?: () =
       <StillWave id={voice.id} seconds={voice.seconds} done={player.at / Math.max(0.1, voice.seconds)} />
       <span className="voice-len">{clock(player.on || player.at ? player.at : voice.seconds)}</span>
       {state}
+      {canCancel && (
+        <Button
+          size="sm"
+          variant="ghost"
+          className="voice-cancel"
+          icon={<I.close />}
+          disabled={cancelling}
+          onClick={cancel}
+          tip={cancelError ?? tr("Stop transcribing; the agent gets the audio and the task goes on · ⌃⌥X")}
+        >
+          {tr("Cancel")}
+        </Button>
+      )}
       {canRetry && (
         <Button
           size="sm"

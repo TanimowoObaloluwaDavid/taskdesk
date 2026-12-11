@@ -48,6 +48,10 @@ import java.time.ZonedDateTime
 
 /** Which of the chat menu's entries a task gets (the iPhone's TaskDetailView rules). Pure, tested. */
 object ChatMenu {
+    /** "Stop": while a turn runs, and while the server says working without one (a voice message being transcribed,
+     *  busy=false; #1357). The iPhone's `t.busy || t.status == "working"`. */
+    fun stops(t: TaskItem): Boolean = t.busy || t.status == "working"
+
     /** "Compact session": a Claude session (Codex and Antigravity cannot), not incognito, while the agent is idle. */
     fun compacts(t: TaskItem): Boolean =
         (t.provider == null || t.provider == "claude") && t.incognito != true && !t.busy && t.status != "working" && t.status != "archived"
@@ -158,6 +162,14 @@ fun QueuedBar(sendingNow: Boolean, enabled: Boolean, onSendNow: () -> Unit, onCa
             TextButton(onClick = onCancel, enabled = enabled) { Text(tr("Cancel"), style = MaterialTheme.typography.labelMedium) }
         }
     }
+}
+
+/** Under a voice bubble on the service: Cancel while it transcribes (the engine stops, the agent gets the audio and the
+ *  task goes on), else Transcribe again (the saved recording once more; the agent gets the text). */
+@Composable
+fun VoiceActionBar(cancel: Boolean, busy: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    // Off while the call runs, so a second tap does not send it twice.
+    TextButton(onClick = onClick, enabled = enabled && !busy) { Text(if (cancel) tr("Cancel") else tr("Transcribe again"), style = MaterialTheme.typography.labelMedium) }
 }
 
 /** A voice message this phone has not handed over yet: sending, or not sent with Retry and Delete. */

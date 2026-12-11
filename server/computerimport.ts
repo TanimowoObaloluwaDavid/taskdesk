@@ -16,7 +16,11 @@
 //   claudeMd    ~/.claude/CLAUDE.md: merged, never replaced (kit `mergeClaudeMd`); the file before is kept.
 //   git         git's user.name and user.email, only where the server has none.
 //   passwords   a password manager's export file found in Downloads, Desktop or Documents, into a vault the person
-//               picks (the same import as Settings › Passwords). Mac and Linux (as there).
+//               picks (the same import as Settings › Passwords). Mac and Linux (as there). On a Mac these three folders
+//               are protected: a look into each makes macOS ask ("Taskdesk would like to access files in your Downloads
+//               folder"), so the scan leaves them out until the person presses "Look for an export file", whose line
+//               says first which prompts come and what to click (PW_SH). A folder macOS did not allow is told apart from
+//               "no export file" (pwDenied). Linux and Windows have no such prompts: there the scan looks at once.
 //   claude      not copied: Claude Code's login is an OAuth login of that computer (same reason as above). A guide:
 //               one click opens the accounts page to add a Claude account on this server.
 //   github      not copied either (the `gh` token): one click starts the GitHub sign-in here.
@@ -52,28 +56,71 @@ export type RawScan = {
   /** 'none': no Taskdesk command line there; 'old': one that does not know `_export-bundle` yet. */
   kit: KitNames | 'none' | 'old';
   pwFiles: { path: string; name: string; size: number }[];
+  /** The scan looked into Downloads, Desktop and Documents (on a Mac only after the person's click). */
+  pwLooked: boolean;
+  /** Of these folders: the ones it could read, and the ones it could not (macOS: "Don't Allow"). */
+  pwRead: string[];
+  pwDenied: string[];
 };
+
+/** The folders a password export is looked for in (in the home folder). */
+export const PW_DIRS = ['Downloads', 'Desktop', 'Documents'];
 
 /** Names of a password manager's export file (the import of server/pwimport.ts reads these). */
 export const PW_FILE = /(\.1pux$)|((^|[^a-z])(passwords?|passwoerter|kennw(oe|ö)rter|bitwarden|lastpass|dashlane|keepass(xc)?|nordpass|keeper|enpass|roboform|proton[ _-]?pass|1password)(?=[^a-z]|$).*\.(csv|json|xml|zip)$)/i;
 const MAX_PW_FILE = 30 * 1024 * 1024;
 
+/** git's global user.name / user.email (`gitcfg name`), without ever opening Apple's "install the command line developer
+ *  tools" dialog: on a Mac without the Command Line Tools /usr/bin/git is only a stub that opens it (the login shell's
+ *  PATH puts /usr/bin before Taskdesk's shims, kit/lib/cltshim.mjs). Then the file is read with awk (part of macOS):
+ *  the [user] section of ~/.gitconfig (else git's XDG config), the last value wins as in git. A git of the person's own
+ *  (Homebrew) or a Mac with the tools: git itself. */
+export const GITCFG_SH = `gitcfg() {
+  if [ "$(uname -s 2>/dev/null)" = Darwin ] && [ "$(command -v git 2>/dev/null)" = /usr/bin/git ] && ! /usr/bin/xcode-select -p >/dev/null 2>&1; then
+    for f in "$HOME/.gitconfig" "\${XDG_CONFIG_HOME:-$HOME/.config}/git/config"; do
+      [ -f "$f" ] || continue
+      awk -v k="$1" '/^[[:space:]]*\\[/ { s = tolower($0); gsub(/[[:space:]]/, "", s); u = (s == "[user]"); next }
+        u { l = $0; sub(/^[[:space:]]+/, "", l); n = l; sub(/[[:space:]]*=.*$/, "", n); if (tolower(n) == k && index(l, "=")) { v = substr(l, index(l, "=") + 1); sub(/^[[:space:]]+/, "", v); sub(/[[:space:]]+$/, "", v); if (v ~ /^".*"$/) v = substr(v, 2, length(v) - 2); r = v } }
+        END { if (r != "") print r }' "$f"
+      return 0
+    done
+    return 0
+  fi
+  git config --global "user.$1" 2>/dev/null
+}
+`;
+
 /** The read-only scan for a Mac or a Linux computer: POSIX sh, run with `/bin/sh -s` (any login shell starts it). */
-export const SCAN_SH = `p() { printf '%s\\t%s\\n' "$1" "$(printf '%s' "$2" | tr '\\n\\t\\r' '   ')"; }
+export const SCAN_SH = `${GITCFG_SH}p() { printf '%s\\t%s\\n' "$1" "$(printf '%s' "$2" | tr '\\n\\t\\r' '   ')"; }
 p host "$(hostname 2>/dev/null)"
 f="$HOME/.claude/CLAUDE.md"; [ -f "$f" ] && p claudemd "$(wc -c < "$f" | tr -d ' ')"
-p gitname "$(git config --global user.name 2>/dev/null)"
-p gitemail "$(git config --global user.email 2>/dev/null)"
+p gitname "$(gitcfg name)"
+p gitemail "$(gitcfg email)"
 if command -v gh >/dev/null 2>&1; then p gh "$(gh auth status --hostname github.com 2>&1 | tr '\\n\\t' '  ' | head -c 600)"; fi
 if command -v claude >/dev/null 2>&1; then p claude "$(claude auth status 2>/dev/null | tr '\\n\\t' '  ' | head -c 2000)"; fi
 T=$(command -v taskdesk 2>/dev/null); [ -z "$T" ] && [ -x "$HOME/.local/bin/taskdesk" ] && T="$HOME/.local/bin/taskdesk"
 if [ -n "$T" ]; then p kit "$("$T" _export-bundle --names --json --parts connectors,memory 2>/dev/null | tr -d '\\n' | head -c 200000)"; else p kit none; fi
-for d in "$HOME/Downloads" "$HOME/Desktop" "$HOME/Documents"; do
+`;
+
+/** The look for a password export (appended to SCAN_SH, before its exit): on a Mac each folder's first read makes macOS
+ *  ask, so this runs only when the person asked for it there. `ls` tells a folder it may not read (pwdenied). */
+export const PW_SH = `p pwlook 1
+for d in ${PW_DIRS.join(' ')}; do
+  [ -d "$HOME/$d" ] || continue
+  if ls "$HOME/$d" >/dev/null 2>&1; then p pwread "$d"; else p pwdenied "$d"; fi
+done
+for d in ${PW_DIRS.map((d) => `"$HOME/${d}"`).join(' ')}; do
   [ -d "$d" ] || continue
   find "$d" -maxdepth 1 -type f ! -name "$(printf '*\\n*')" ! -name "$(printf '*\\t*')" ! -name "$(printf '*\\r*')" \\( -iname '*.csv' -o -iname '*.json' -o -iname '*.1pux' -o -iname '*.xml' -o -iname '*.zip' \\) -mtime -120 2>/dev/null | head -300
 done | while IFS= read -r x; do printf 'pwfile\\t%s\\t%s\\n' "$(wc -c < "$x" | tr -d ' ')" "$x"; done
-exit 0
 `;
+
+/** The scan to run on a Mac or Linux computer: with the look into the three folders or without it. */
+export const scanSh = (lookPw: boolean) => `${SCAN_SH}${lookPw ? PW_SH : ''}exit 0\n`;
+
+/** Whether a scan looks for a password export: on a Mac only when the person asked (each folder makes macOS ask), or
+ *  when they had asked before on this computer (Scan again, the import's fresh scan); elsewhere always (no prompts). */
+export const looksForPasswords = (platform: ComputerPlatform, asked: boolean) => platform !== 'mac' || asked;
 
 /** The same scan on Windows (PowerShell, through the desktop app's `run`): no Taskdesk command line there. */
 export const SCAN_PS = `function P($k, $v) { Write-Output ("{0}\`t{1}" -f $k, (($v | Out-String) -replace '[\\r\\n\\t]+', ' ').Trim()) }
@@ -83,7 +130,8 @@ if (Get-Command git -ErrorAction SilentlyContinue) { P gitname (git config --glo
 if (Get-Command gh -ErrorAction SilentlyContinue) { P gh ((gh auth status --hostname github.com 2>&1) -join ' ') }
 if (Get-Command claude -ErrorAction SilentlyContinue) { P claude ((claude auth status 2>$null) -join ' ') }
 P kit none
-foreach ($d in 'Downloads', 'Desktop', 'Documents') { $p = Join-Path $HOME $d; if (Test-Path $p) { Get-ChildItem -LiteralPath $p -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-120) -and $_.Name -match '${PW_FILE.source.replace(/'/g, "''")}' } | Select-Object -First 30 | ForEach-Object { Write-Output ("pwfile\`t{0}\`t{1}" -f $_.Length, $_.FullName) } } }
+P pwlook 1
+foreach ($d in 'Downloads', 'Desktop', 'Documents') { $p = Join-Path $HOME $d; if (Test-Path $p) { P pwread $d; Get-ChildItem -LiteralPath $p -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-120) -and $_.Name -match '${PW_FILE.source.replace(/'/g, "''")}' } | Select-Object -First 30 | ForEach-Object { Write-Output ("pwfile\`t{0}\`t{1}" -f $_.Length, $_.FullName) } } }
 `;
 
 const clean = (s: string | undefined, max = 200) => {
@@ -162,7 +210,7 @@ export function kitNamesOf(line: string): KitNames | 'none' | 'old' {
 
 /** The scan's lines (`key<TAB>value`) → what was found. Pure. */
 export function parseScan(out: string): RawScan {
-  const s: RawScan = { host: null, claudeMd: null, gitName: null, gitEmail: null, gh: { installed: false, login: null }, claude: { installed: false, loggedIn: null, email: null }, kit: 'none', pwFiles: [] };
+  const s: RawScan = { host: null, claudeMd: null, gitName: null, gitEmail: null, gh: { installed: false, login: null }, claude: { installed: false, loggedIn: null, email: null }, kit: 'none', pwFiles: [], pwLooked: false, pwRead: [], pwDenied: [] };
   // Each key once: the first line wins (a later line, e.g. from a crafted file name, cannot replace it).
   const seen = new Set<string>();
   for (const line of out.split(/\r?\n/)) {
@@ -170,7 +218,7 @@ export function parseScan(out: string): RawScan {
     if (tab < 0) continue;
     const k = line.slice(0, tab);
     const v = line.slice(tab + 1);
-    if (k !== 'pwfile') {
+    if (k !== 'pwfile' && k !== 'pwread' && k !== 'pwdenied') {
       if (seen.has(k)) continue;
       seen.add(k);
     }
@@ -181,7 +229,12 @@ export function parseScan(out: string): RawScan {
     else if (k === 'gh') s.gh = { installed: true, login: ghLogin(v) };
     else if (k === 'claude') s.claude = { installed: true, ...claudeStatus(v.trim()) };
     else if (k === 'kit') s.kit = kitNamesOf(v);
-    else if (k === 'pwfile') {
+    else if (k === 'pwlook') s.pwLooked = true;
+    else if (k === 'pwread' || k === 'pwdenied') {
+      const d = v.trim();
+      const list = k === 'pwread' ? s.pwRead : s.pwDenied;
+      if (PW_DIRS.includes(d) && !list.includes(d)) list.push(d);
+    } else if (k === 'pwfile') {
       const t = v.indexOf('\t');
       const size = Number(v.slice(0, t));
       const p = v.slice(t + 1).trim();
@@ -224,6 +277,8 @@ export type FoundPart = {
   vaults?: { slug: string; name: string }[];
   /** Connectors: what each local connector that is not a tested recipe would start here ("name: command args"). */
   runs?: string[];
+  /** Passwords: a "Look for an export file" button ('again': "Look again"), a scan with the look into the folders (PW_SH). */
+  look?: 'first' | 'again';
 };
 
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
@@ -283,7 +338,13 @@ export function partsOf(raw: RawScan, here: HereState): FoundPart[] {
   });
 
   if (here.vaults !== null) {
-    if (!raw.pwFiles.length) out.push({ id: 'passwords', title: 'Password export', detail: 'No export file of a password manager in Downloads, Desktop or Documents', importable: false, tick: false });
+    const mac = here.platform === 'mac';
+    const allowHow = mac ? { why: 'Allow Taskdesk in System Settings › Privacy & Security › Files and Folders, then look again' } : {};
+    // A Mac: not looked yet. The line says first which prompts come and what to click; the button starts the look.
+    if (!raw.pwLooked) out.push({ id: 'passwords', title: 'Password export', detail: 'A password manager’s export file in Downloads, Desktop or Documents. To look, macOS asks once for each folder: click Allow.', importable: false, tick: false, look: 'first' });
+    else if (!raw.pwFiles.length && raw.pwDenied.length && !raw.pwRead.length) out.push({ id: 'passwords', title: 'Password export', detail: 'Not allowed to look in Downloads, Desktop or Documents', importable: false, tick: false, look: 'again', ...allowHow });
+    else if (!raw.pwFiles.length && raw.pwDenied.length) out.push({ id: 'passwords', title: 'Password export', detail: 'No export file in the folders Taskdesk was allowed to look in', importable: false, tick: false, look: 'again', ...allowHow });
+    else if (!raw.pwFiles.length) out.push({ id: 'passwords', title: 'Password export', detail: 'No export file of a password manager in Downloads, Desktop or Documents', importable: false, tick: false, ...(mac ? { look: 'again' as const } : {}) });
     else if (win) out.push({ id: 'passwords', title: 'Password export', detail: few(raw.pwFiles.map((f) => f.name), 3), importable: false, tick: false, why: 'On Windows pick the file in Settings › Passwords', guide: { label: 'Open passwords', open: 'passwords' } });
     else if (!here.vaults.length) out.push({ id: 'passwords', title: 'Password export', detail: few(raw.pwFiles.map((f) => f.name), 3), importable: false, tick: false, why: 'Make a vault first', guide: { label: 'Open passwords', open: 'passwords' }, files: raw.pwFiles });
     else out.push({ id: 'passwords', title: 'Password export', detail: `${raw.pwFiles.length === 1 ? raw.pwFiles[0].name : plural(raw.pwFiles.length, 'file')}: into a vault you pick. Delete the file on your computer afterwards.`, importable: true, tick: false, files: raw.pwFiles, vaults: here.vaults });

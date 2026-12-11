@@ -11,6 +11,7 @@ import { ROUTE_MODES, type RouteMode } from '../modelroute.ts';
 import { actingPerson } from '../authz.ts';
 import { isMultiplayer } from '../people.ts';
 import { applyMode } from '../memory.ts';
+import { replanJobs, zoneOrNull } from '../cronzone.ts';
 import { STAR_REPO, isStarred, starRepo } from '../githubstar.ts';
 
 export function register(router: Router) {
@@ -74,6 +75,17 @@ export function register(router: Router) {
         // Multiplayer: name and keep awake stay the admin's. The end of the welcome tour is each person's own (their
         // settings file, the request runs in their scope), so it does not come back on every load.
         // The tour's end sends the name together with `onboarded`: the name is then ignored, so the end still counts.
+        // The person's time zone, as their app reports it on start (web/App.tsx): scheduled jobs without a zone of their
+        // own run on its wall clock (cronzone.ts, #1170). Only the person's app, never an agent.
+        if (body.timeZone !== undefined && Object.keys(body).length === 1) {
+          if (ctx.actor.kind === 'agent' || ctx.via) return json(res, 403, { error: 'Only the person\'s app sets their time zone.' });
+          const tz = zoneOrNull(body.timeZone);
+          if (!tz) return json(res, 400, { error: 'timeZone must be a time zone name like America/Los_Angeles' });
+          const was = getSettings().timeZone;
+          const saved = saveSettings({ timeZone: tz });
+          if (was !== tz) replanJobs(ctx.person);
+          return json(res, 200, saved);
+        }
         // "Only my tasks" is each person's own too.
         if (typeof body.onlyMine === 'boolean' && Object.keys(body).length === 1) return json(res, 200, saveSettings({ onlyMine: body.onlyMine }));
         // "Follow-ups in the same task" is each person's own too.

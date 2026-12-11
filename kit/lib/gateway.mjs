@@ -263,6 +263,10 @@ export async function startLogin(name, { redirect = LOCAL_REDIRECT, f = fetch, n
     if (c.oauthClient.secret && !clientSecret) throw new Error(`${name}: the OAuth app's secret is not stored: taskdesk secret set ${c.oauthClient.secret.replace(/^\$\{|\}$/g, '')}`)
   }
   if (!clientId) {
+    // CIMD (OAuth Client ID Metadata Documents, MCP's recommended way): the client id is the https address of a JSON
+    // document that names the redirect. The service fetches it, so it must be public: a tailnet name is not.
+    if (!m.registration_endpoint && m.client_id_metadata_document_supported === true)
+      throw new Error(`${name}: the service takes a client metadata document (CIMD) instead of a registration: publish one that names ${redirect} at a public https address, then add the connector with --client-id <that address> (docs/connectors.md#client-metadata-document)`)
     if (!m.registration_endpoint) throw new Error(`${name}: the service does not let apps register; no login possible this way`)
     const r = await f(m.registration_endpoint, {
       method: 'POST',
@@ -271,7 +275,10 @@ export async function startLogin(name, { redirect = LOCAL_REDIRECT, f = fetch, n
     })
     if (botCheck(r)) throw new Error(`${name}: the service's bot protection blocks this server's address (${r.status}), so no sign-in from here`)
     const j = await r.json().catch(() => ({}))
-    if (!r.ok || !j.client_id) throw new Error(`${name}: client registration failed (${r.status})`)
+    // Say the service's own reason (Dropbox: only pre-registered partners; Vercel, Intercom, Square: this return
+    // address is not on their list), not just the status.
+    const why = typeof j.error_description === 'string' ? j.error_description.slice(0, 200) : typeof j.error === 'string' ? j.error : ''
+    if (!r.ok || !j.client_id) throw new Error(`${name}: client registration failed (${r.status}${why ? `: ${why}` : ''})`)
     clientId = j.client_id
     clientSecret = j.client_secret
   }
@@ -643,6 +650,7 @@ export function serve({ hosts, port = gatewayPort(), single, runCommand = () => 
 
 /** For the systemd unit: waits for the Tailscale address (tailscaled may come up later), then serves. */
 export async function serveWhenReady({ port = gatewayPort() } = {}) {
+  if (!tailnetAddresses().length) console.error('gateway: waiting up to 5 minutes for a Tailscale address')
   for (let i = 0; !tailnetAddresses().length && i < 60; i++) await new Promise(r => setTimeout(r, 5000))
   if (!tailnetAddresses().length) console.error('gateway: no Tailscale address; serving on 127.0.0.1 only')
   const me = ownPerson()

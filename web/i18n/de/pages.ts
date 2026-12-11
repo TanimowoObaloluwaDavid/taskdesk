@@ -357,6 +357,8 @@ export const DE_PAGES: Record<string, string> = {
   'only in {project}': 'nur in {project}',
   'phone {value}': 'Handy {value}',
   'plan prices unavailable': 'Tarifpreise nicht verfügbar',
+  'plan prices from {date}': 'Tarifpreise vom {date}',
+  'Prices from {date}, the pricing page could not be read ({source}). {vendor} subscriptions count at the last known prices.': 'Preise vom {date}, die Preisseite ({source}) ließ sich nicht lesen. {vendor}-Abos zählen mit den zuletzt bekannten Preisen.',
   'set by hand · may have changed': 'von Hand gesetzt · kann sich geändert haben',
   'some plans not set': 'einige Tarife nicht gesetzt',
   'stopped': 'gestoppt',

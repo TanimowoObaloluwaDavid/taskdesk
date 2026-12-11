@@ -243,7 +243,7 @@
    */
   const SIZE = '4 vCPU and 8 GB memory';
   const CREATE = [
-    { id: 'digitalocean', name: 'DigitalOcean', where: 'North America, Europe, Asia and Australia', url: 'https://cloud.digitalocean.com/droplets/new?image=ubuntu-24-04-x64&size=s-4vcpu-8gb', kind: 'cloud', field: 'Advanced options › Add initialization scripts', plan: 's-4vcpu-8gb (4 vCPU, 8 GB)', prefilled: true },
+    { id: 'digitalocean', name: 'DigitalOcean', where: 'North America, Europe, Asia and Australia', url: 'https://cloud.digitalocean.com/droplets/new?image=ubuntu-24-04-x64&size=s-4vcpu-8gb', kind: 'cloud', field: 'Additional Options › Startup scripts', plan: 's-4vcpu-8gb (4 vCPU, 8 GB)', prefilled: true },
     { id: 'vultr', name: 'Vultr', where: 'Data centers worldwide', url: 'https://my.vultr.com/deploy/', kind: 'cloud', field: 'Cloud-init user data', plan: '' },
     { id: 'linode', name: 'Akamai (Linode)', where: 'Data centers worldwide', url: 'https://cloud.linode.com/linodes/create', kind: 'cloud', field: 'Add user data', plan: 'Linode 8 GB' },
     { id: 'lightsail', name: 'AWS Lightsail', where: 'AWS regions worldwide', url: 'https://lightsail.aws.amazon.com/', kind: 'bash', field: 'Add launch script', plan: '', fw: 'aws' },
@@ -289,14 +289,25 @@
   }
 
   /** What to paste for a provider: the cloud-config, the script, or the script's one line (a browser terminal). */
-  function pasteFor(token, id) {
+  function pasteFor(token, id, channel = '') {
     const p = createOf(id);
-    if (p.kind === 'cloud') return userData(token);
-    const script = userData(token, 'bash');
-    return p.kind === 'bash' ? script : oneLine(token);
+    if (p.kind === 'cloud') return userData(token, 'cloud', channel);
+    const script = userData(token, 'bash', channel);
+    return p.kind === 'bash' ? script : oneLine(token, channel);
   }
   /** The script's one line, for a server's browser terminal (Hostinger VPS, Contabo: no user-data field). */
-  const oneLine = (token) => `curl -fsSL ${INSTALL_URL} | sudo TASKDESK_NETWORK=mesh TASKDESK_CLAIM=${parseToken(token).token} bash`;
+  const oneLine = (token, channel = '') => `curl -fsSL ${INSTALL_URL} | sudo TASKDESK_NETWORK=mesh ${channelEnv(channel)}TASKDESK_CLAIM=${parseToken(token).token} bash`;
+  /**
+   * The update channel the new server installs and follows (scripts/update-channel.sh): the desktop app's own, so a beta
+   * app makes a beta server (#1104). Only stable, beta or edge (`trunk` is edge); anything else or none: nothing, the
+   * installer's default (stable). The website's /setup page passes none.
+   */
+  function channelWord(channel) {
+    const c = String(channel || '').trim().toLowerCase();
+    if (c === 'trunk') return 'edge';
+    return ['stable', 'beta', 'edge'].includes(c) ? c : '';
+  }
+  const channelEnv = (channel) => (channelWord(channel) ? `TASKDESK_UPDATE_CHANNEL=${channelWord(channel)} ` : '');
 
   /**
    * One self-contained prompt for a coding agent (Claude Code, Codex) that creates the server at this provider with
@@ -323,6 +334,43 @@
       `${p.kind === 'line' ? 'The line' : `User data (${what})`}:`,
       '```',
       String(data || '').trimEnd(),
+      '```',
+      '',
+    ].join('\n');
+  }
+
+  /**
+   * The one prompt for any coding agent that works with or without a server: run the one line on an Ubuntu server the
+   * person already has (SSH), or create a new one at whatever provider they use with the cloud-config as its user data.
+   * The tour shows it first, above the providers.
+   * Both carry the setup token, like the user data the person pastes themselves.
+   */
+  function anyPrompt(token, channel = '') {
+    const line = oneLine(token, channel);
+    const data = userData(token, 'cloud', channel);
+    return [
+      'Set up Taskdesk (https://taskdesk.dev) on a Linux server for me. Take the way that fits:',
+      '',
+      `A) I already have a server and you can reach it over SSH (ask me for its address if you do not know it): Ubuntu 24.04, ${SIZE} or more, a public IPv4 address, fresh or only for Taskdesk (the install adds Docker, a firewall and automatic updates). Run "The line" below on it as root, unchanged. It takes 10 to 15 minutes: start it in the background (for example nohup bash -c '<the line>' >/dev/null 2>&1 &) and follow /var/log/taskdesk-bootstrap.log instead of waiting on the SSH session.`,
+      '',
+      `B) No server yet: create one at the cloud provider I use, with its CLI or API: Ubuntu 24.04, ${SIZE} or the nearest plan above it, a public IPv4 address, a region near me, and "The user data" below as its user data (cloud-init), unchanged. If I have no provider yet, suggest DigitalOcean, Hetzner or Vultr and ask me which one.`,
+      '',
+      'Either way:',
+      `- Open ${PORTS} from anywhere in any firewall the provider puts in front of the server.`,
+      '- Use my existing login for the CLI. If it is not installed or not signed in, tell me what to run. Never ask me to paste an API token into the chat, and never print one.',
+      '- Before you create anything that costs money, tell me the plan and its monthly price and wait for my OK.',
+      '- The line and the user data carry a one-time setup token: do not change them and never post them anywhere public.',
+      '',
+      'You are done once the install runs on the server: tell me its IP address. The Taskdesk desktop app on my computer watches the install and joins the server by itself once the server reports that it is ready.',
+      '',
+      'The line (for a server I already have, run as root):',
+      '```',
+      line,
+      '```',
+      '',
+      'The user data (for a new server, cloud-config):',
+      '```',
+      data.trimEnd(),
       '```',
       '',
     ].join('\n');
@@ -393,12 +441,13 @@
     };
   }
 
-  /** The user data with the token inside: cloud-config (most providers) or a plain bash script. */
-  function userData(token, kind = 'cloud') {
+  /** The user data with the token inside: cloud-config (most providers) or a plain bash script; `channel` see channelWord. */
+  function userData(token, kind = 'cloud', channel = '') {
     parseToken(token);
     if (kind === 'bash') {
-      return `#!/bin/bash\n# Taskdesk on a new Ubuntu 24.04 server. Watch it: ${watchUrl(token)}\ncurl -fsSL ${INSTALL_URL} | TASKDESK_NETWORK=mesh TASKDESK_CLAIM=${token} bash\n`;
+      return `#!/bin/bash\n# Taskdesk on a new Ubuntu 24.04 server. Watch it: ${watchUrl(token)}\ncurl -fsSL ${INSTALL_URL} | TASKDESK_NETWORK=mesh ${channelEnv(channel)}TASKDESK_CLAIM=${token} bash\n`;
     }
+    const ch = channelWord(channel);
     return [
       '#cloud-config',
       `# Taskdesk on a new Ubuntu 24.04 server. Watch it: ${watchUrl(token)}`,
@@ -408,6 +457,7 @@
       '    content: |',
       '      TASKDESK_NETWORK=mesh',
       `      TASKDESK_CLAIM=${token}`,
+      ...(ch ? [`      TASKDESK_UPDATE_CHANNEL=${ch}`] : []),
       'runcmd:',
       `  - [bash, -c, 'set -a; . /root/.taskdesk-bootstrap.env; set +a; curl -fsSL ${INSTALL_URL} | bash; rm -f /root/.taskdesk-bootstrap.env']`,
       '',
@@ -429,14 +479,40 @@
   // ---------- STUN (RFC 5389) for the desktop app's UDP check; the website uses RTCPeerConnection instead ----------
 
   const MAGIC = 0x2112a442;
-  /** A binding request with this 12-byte transaction id. */
+  // The server's STUN is Headscale's embedded DERP, which answers only Tailscale's own requests (tailscale.com/net/stun
+  // ParseBindingRequest): a SOFTWARE attribute "tailnode" and a FINGERPRINT as the last attribute. A plain 20-byte
+  // request gets no answer, so the check showed 3478/udp as closed on servers where it was open.
+  const SOFTWARE = [0x74, 0x61, 0x69, 0x6c, 0x6e, 0x6f, 0x64, 0x65]; // "tailnode"
+  let crcTable = null;
+  /** CRC-32 (IEEE), as RFC 5389's FINGERPRINT uses it. */
+  function crc32(b) {
+    if (!crcTable) {
+      crcTable = new Uint32Array(256);
+      for (let n = 0; n < 256; n++) {
+        let c = n;
+        for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+        crcTable[n] = c >>> 0;
+      }
+    }
+    let c = 0xffffffff;
+    for (let i = 0; i < b.length; i++) c = crcTable[(c ^ b[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+  /** A binding request with this 12-byte transaction id, in the form Tailscale's STUN server accepts. */
   function stunRequest(txid) {
-    const b = new Uint8Array(20);
+    const b = new Uint8Array(20 + 4 + SOFTWARE.length + 8);
     const v = new DataView(b.buffer);
     v.setUint16(0, 0x0001);
-    v.setUint16(2, 0);
+    v.setUint16(2, b.length - 20);
     v.setUint32(4, MAGIC);
     b.set(txid, 8);
+    v.setUint16(20, 0x8022); // SOFTWARE
+    v.setUint16(22, SOFTWARE.length);
+    b.set(SOFTWARE, 24);
+    const o = 24 + SOFTWARE.length;
+    v.setUint16(o, 0x8028); // FINGERPRINT: CRC-32 of everything before it, XOR "STUN"
+    v.setUint16(o + 2, 4);
+    v.setUint32(o + 4, (crc32(b.subarray(0, o)) ^ 0x5354554e) >>> 0);
     return b;
   }
   /** The mapped address of a binding success answer to `txid`, or null when the packet is not that. */
@@ -486,6 +562,7 @@
     oneLine,
     createOf,
     agentPrompt,
+    anyPrompt,
     firewallDue,
     viewOf,
     joinHost,

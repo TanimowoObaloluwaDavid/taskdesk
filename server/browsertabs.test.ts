@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { BLANK_IDLE_MS, blankTab, keepTabs, keepable, LOOSE_IDLE_MS, MAX_KEPT_TABS, openerTask, readKept, TabActivity, TAB_IDLE_MS, tabsToClose, tabsToKeep, watchTabs } from './browsertabs.ts';
+import { BLANK_IDLE_MS, blankTab, CAP_IDLE_MS, keepTabs, keepable, LOOSE_IDLE_MS, MAX_KEPT_TABS, maxTabs, openerTask, readKept, TabActivity, TAB_IDLE_MS, tabsToBlank, tabsToClose, tabsToKeep, IDLE_TASK_MS, SCHEDULED_IDLE_MS, type TabTaskKind, taskKindOf, watchTabs } from './browsertabs.ts';
 import { chromeBin, withChrome } from './testchrome.ts';
 
 test('only real web pages are kept', () => {
@@ -115,6 +115,67 @@ test("tabs of a done task close; a task's unused tabs close after a day, others 
   assert.deepEqual(tabsToClose([], { now, taskDone: done }), { close: [], needBlank: false });
 });
 
+test('unused tabs close by what their task does: busy after a day, a Bot or workflow after six hours, finished or idle after an hour, no task after two', () => {
+  const now = 10 * TAB_IDLE_MS;
+  const kinds: Record<string, TabTaskKind> = { work: 'busy', bot: 'scheduled', done: 'idle' };
+  const taskKind = (t: string) => kinds[t];
+  const at = (h: number, plus = 0) => now - h * 3600_000 + plus;
+  const tabs = [
+    { id: 'busy-23h', url: 'https://a.example/', task: 'work', active: at(23) },
+    { id: 'busy-24h', url: 'https://a.example/', task: 'work', active: at(24) },
+    { id: 'bot-5h', url: 'https://b.example/', task: 'bot', active: at(6, 60_000) },
+    { id: 'bot-6h', url: 'https://b.example/', task: 'bot', active: at(6) },
+    { id: 'done-59m', url: 'https://c.example/', task: 'done', active: at(1, 60_000) },
+    { id: 'done-1h', url: 'https://c.example/', task: 'done', active: at(1) },
+    { id: 'loose-1h', url: 'https://d.example/', active: at(1) },
+    { id: 'loose-2h', url: 'https://d.example/', active: at(2) },
+  ];
+  assert.deepEqual(tabsToClose(tabs, { now, taskDone: () => false, taskKind }).close, ['busy-24h', 'bot-6h', 'done-1h', 'loose-2h']);
+  assert.deepEqual([TAB_IDLE_MS, SCHEDULED_IDLE_MS, IDLE_TASK_MS, LOOSE_IDLE_MS], [24, 6, 1, 2].map((h) => h * 3600_000));
+  // Without taskKind every task counts as busy (a day), as before.
+  assert.deepEqual(tabsToClose(tabs, { now, taskDone: () => false }).close, ['busy-24h', 'loose-2h']);
+});
+
+test('what a task does: working, an open card or an open approval is busy; a Bot, a workflow or a reminder scheduled; else idle', () => {
+  const now = 1_000_000;
+  assert.equal(taskKindOf({ status: 'working' }, false, now), 'busy');
+  assert.equal(taskKindOf({ status: 'input', asking: true }, false, now), 'busy', 'an open question card');
+  assert.equal(taskKindOf({ status: 'input' }, true, now), 'busy', 'an open approval request (login, card, SMS, protected, Mac guard)');
+  assert.equal(taskKindOf({ status: 'input', bot: { job: 'x' } }, false, now), 'scheduled');
+  assert.equal(taskKindOf({ status: 'input', workflow: { jobs: [{ paused: null }] } }, false, now), 'scheduled');
+  assert.equal(taskKindOf({ status: 'input', workflow: { jobs: [{ paused: 5 }] } }, false, now), 'idle', 'a paused workflow');
+  assert.equal(taskKindOf({ status: 'input', remindAt: now + 60_000 }, false, now), 'scheduled', 'waits in Later');
+  assert.equal(taskKindOf({ status: 'input', remindAt: now - 60_000 }, false, now), 'idle');
+  assert.equal(taskKindOf({ status: 'input' }, false, now), 'idle', 'finished (done card) or idle without a card');
+  assert.equal(taskKindOf(undefined, false, now), 'idle');
+});
+
+test('over the cap the least recently used tabs of no task or of an idle task close; busy and scheduled tasks\' never', () => {
+  const now = 10 * TAB_IDLE_MS;
+  const kinds: Record<string, TabTaskKind> = { work: 'busy', card: 'busy', bot: 'scheduled', done: 'idle' };
+  const taskKind = (t: string) => kinds[t];
+  const min = (m: number) => now - m * 60_000;
+  const tabs = [
+    { id: 'work', url: 'https://w.example/', task: 'work', active: min(55) },
+    { id: 'card', url: 'https://k.example/', task: 'card', active: min(54) },
+    { id: 'bot', url: 'https://b.example/', task: 'bot', active: min(53) },
+    { id: 'done-a', url: 'https://a.example/', task: 'done', active: min(50) },
+    { id: 'loose', url: 'https://l.example/', active: min(40) },
+    { id: 'done-b', url: 'https://b2.example/', task: 'done', active: min(30) },
+    { id: 'done-new', url: 'https://n.example/', task: 'done', active: min(5) },
+    { id: 'watched', url: 'https://v.example/', task: 'done', active: min(52) },
+  ];
+  const o = { now, taskDone: () => false, taskKind, keep: new Set(['watched']) };
+  assert.deepEqual(tabsToClose(tabs, { ...o, max: 6 }).close, ['done-a', 'loose'], 'the oldest idle ones first, down to the cap');
+  assert.deepEqual(tabsToClose(tabs, { ...o, max: 2 }).close, ['done-a', 'loose', 'done-b'], 'never a busy, scheduled, watched or recently used tab: more stay open than the cap');
+  assert.deepEqual(tabsToClose(tabs, { ...o, max: 0 }).close, [], 'no cap');
+  assert.deepEqual(tabsToClose(tabs, { ...o, max: 20 }).close, []);
+  assert.ok(CAP_IDLE_MS === 10 * 60_000);
+  assert.equal(maxTabs({}), 15);
+  assert.equal(maxTabs({ TASKDESK_BROWSER_MAX_TABS: '30' }), 30);
+  assert.equal(maxTabs({ TASKDESK_BROWSER_MAX_TABS: 'off' }), 0);
+});
+
 test('watchTabs follows use and closes what tabsToClose picks', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'td-tabs-'));
   const file = path.join(dir, 'activity.json');
@@ -150,6 +211,38 @@ test('watchTabs follows use and closes what tabsToClose picks', async () => {
   activity.touch('mine', now - 2 * TAB_IDLE_MS);
   ev.emit('event', 'Target.targetInfoChanged', { targetInfo: { targetId: 'mine', type: 'page', url: 'https://mine.example/next' } });
   assert.equal(await sweep(), 0);
+});
+
+test('a done task\'s tab that stays open (watched, or a running call\'s) goes blank and loses its task (#1185)', async () => {
+  const done = (task: string) => task === 'old';
+  const tabs = [
+    { id: 'watched', url: 'https://old.example/', task: 'old', active: 0 },
+    { id: 'free', url: 'https://old.example/2', task: 'old', active: 0 },
+    { id: 'live', url: 'https://live.example/', task: 'live', active: 0 },
+    { id: 'empty', url: 'about:blank', task: 'old', active: 0 },
+  ];
+  assert.deepEqual(tabsToBlank(tabs, { taskDone: done, keep: new Set(['watched', 'live', 'empty']) }), ['watched']);
+  assert.deepEqual(tabsToBlank(tabs, { taskDone: done }), []);
+  // The sweep: the watched tab of the archived task goes to about:blank and is released; it is not closed.
+  const { cdp, ev } = fakeCdp([{ targetId: 'watched', type: 'page', url: 'https://old.example/' }]);
+  const calls: [string, any][] = [];
+  const call = cdp.call;
+  cdp.call = async (method: string, params?: any) => {
+    calls.push([method, params]);
+    if (method === 'Target.attachToTarget') return { sessionId: 's1' };
+    if (method === 'Page.navigate') ev.emit('event', 'Target.targetInfoChanged', { targetInfo: { targetId: 'watched', type: 'page', url: params.url } });
+    return call(method, params);
+  };
+  const owner: Record<string, string | undefined> = { watched: 'old' };
+  const blanked: string[] = [];
+  const { sweep } = await watchTabs({ cdp, activity: new TabActivity(null), taskOf: (id) => owner[id], taskDone: done, keep: () => ['watched'], onBlanked: (id) => (blanked.push(id), (owner[id] = undefined)) });
+  assert.equal(await sweep(), 0);
+  assert.deepEqual(blanked, ['watched']);
+  assert.ok(calls.some(([m, p]) => m === 'Page.navigate' && p.url === 'about:blank'));
+  assert.ok(!calls.some(([m]) => m === 'Target.closeTarget'));
+  calls.length = 0;
+  assert.equal(await sweep(), 0);
+  assert.ok(!calls.some(([m]) => m === 'Page.navigate'), 'once only');
 });
 
 test('a tab a task\'s page opened belongs to that task (opener chain), also two popups deep; cycles end', () => {

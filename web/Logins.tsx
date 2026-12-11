@@ -107,6 +107,19 @@ function openSignInWindow(): Window | null {
   return w;
 }
 
+type SigninDone = { name?: string; ok?: boolean; error?: string };
+/** The desktop app's loopback listener for a sign-in (electron/preload.cjs), when this page runs in it. */
+type DesktopOAuth = {
+  oauthCallbackStart?: (name: string) => Promise<{ redirect: string } | null>;
+  oauthCallbackExpect?: (authorizeUrl: string) => Promise<boolean>;
+  oauthCallbackCancel?: () => Promise<void>;
+  onOAuthCallbackDone?: (cb: (r: SigninDone) => void) => () => void;
+};
+/** A connector added but not signed in yet that can sign in here: the catalog shows Connect (not Connected) for it,
+ *  and Connect only starts its sign-in. */
+const waitsForSignIn = (c: LoginConnector) => c.state === 'needs-login' && c.canLogin;
+const desktopOAuth = () => (window as Window & { taskdeskApp?: DesktopOAuth }).taskdeskApp;
+
 function secretSub(s: LoginSecret): string {
   const stored = s.updatedAt ? t('Stored {when}', { when: when(s.updatedAt) }) : t('Stored');
   if (s.checkable === false) return `${stored} · ${t('no check known for this kind of key')}`;
@@ -203,6 +216,9 @@ export function Logins({
     const popup = e.how === 'login' ? openSignInWindow() : null;
     void run(e.id, async () => {
       try {
+        // Added before but never signed in (the list shows Connect again): only the sign-in, no second add.
+        const waiting = (data?.connectors ?? []).find((c) => waitsForSignIn(c) && connectedAs(e, [c.name]) === c.name);
+        if (waiting) return void (await signIn(waiting.name, popup, e.id));
         const before = (data?.connectors ?? []).map((c) => c.name);
         const r = await api.kitAdd(e.add, e.id);
         const after = r.connectors.map((c) => c.name);
@@ -261,8 +277,29 @@ export function Logins({
   const [rowError, setRowError] = useState<{ name: string; text: string } | null>(null);
   // The sign-in in a small window when there is one (it reports back on SIGNIN_CHANNEL and closes), else the whole
   // page goes there and comes back to /?connectorLogin=<name> (App opens Connectors again for it).
+  // In the desktop app on a server's Taskdesk network the browser cannot open the server's name: the app listens on
+  // 127.0.0.1 for the provider's answer itself (electron/oauthcallback.cjs) and reports on onOAuthCallbackDone.
   const signIn = async (name: string, popup?: Window | null, entry?: string) => {
-    const r = await api.loginAgain(name);
+    const app = desktopOAuth();
+    const local = app?.oauthCallbackStart ? await app.oauthCallbackStart(name).catch(() => null) : null;
+    let r: { url: string; expiresAt?: string; loopback?: boolean };
+    try {
+      r = await api.loginAgain(name, local?.redirect);
+    } catch (e) {
+      if (local) void app?.oauthCallbackCancel?.().catch(() => {});
+      throw e;
+    }
+    // The server took its public name (or a Google account's own page): no answer comes to the listener, the old way.
+    if (local && !r.loopback) void app?.oauthCallbackCancel?.().catch(() => {});
+    if (local && r.loopback) {
+      await app?.oauthCallbackExpect?.(r.url);
+      popup?.close();
+      const text = tr('Sign in in your browser; Taskdesk hears back by itself when you are done.');
+      if (entry) setRowNote({ entry, ok: true, text });
+      else setNote({ ok: true, text: `${name}: ${text}` });
+      window.open(r.url, '_blank', 'noopener');
+      return;
+    }
     try {
       if (popup && !popup.closed) {
         localStorage.setItem(SIGNIN_POPUP, JSON.stringify({ name, at: Date.now() }));
@@ -293,12 +330,11 @@ export function Logins({
       ),
     );
   };
-  // A sign-in window came home: say how it went, in the row of the service when it was a Connect.
+  // A sign-in window (or the desktop app's own listener) came home: say how it went, in the row of the service when
+  // it was a Connect.
   useEffect(() => {
-    if (typeof BroadcastChannel === 'undefined') return;
-    const ch = new BroadcastChannel(SIGNIN_CHANNEL);
-    ch.onmessage = (m: MessageEvent<{ name?: string; ok?: boolean; error?: string }>) => {
-      const { name, ok, error: err } = m.data ?? {};
+    const done = (data: SigninDone | null | undefined) => {
+      const { name, ok, error: err } = data ?? {};
       if (!name) return;
       const entry = CATALOG.find((x) => x.id === name) ?? CATALOG.find((x) => connectedAs(x, [name]) === name);
       const text = ok ? tr('{name} is connected. Your sessions get it from their next turn.', { name: entry?.title ?? name }) : tr('The sign-in did not finish: {why}.', { why: err || tr('no answer') });
@@ -307,7 +343,13 @@ export function Logins({
       setNote({ ok: !!ok, text: ok ? tr('{name}: signed in. Your sessions use it from their next turn.', { name }) : `${name}: ${err || tr('the sign-in did not finish.')}` });
       load();
     };
-    return () => ch.close();
+    const ch = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(SIGNIN_CHANNEL) : null;
+    if (ch) ch.onmessage = (m: MessageEvent<SigninDone>) => done(m.data);
+    const off = desktopOAuth()?.onOAuthCallbackDone?.(done);
+    return () => {
+      ch?.close();
+      off?.();
+    };
   }, [load]); // eslint-disable-line react-hooks/exhaustive-deps
   // A real check, not only "the connector answers": the gateway's MCP handshake (for a browser login it reaches the
   // service with the token), then one request to the service with each key the connector uses, where a check is known.
@@ -553,7 +595,7 @@ export function Logins({
         <ConnectorCatalog
           onSearchAll={searchAll}
           searchRef={searchRef}
-          connected={data.connectors.map((c) => c.name)}
+          connected={data.connectors.filter((c) => !waitsForSignIn(c)).map((c) => c.name)}
           busy={busy && !busy.includes(':') && busy !== 'search' && busy !== 'new' ? busy : null}
           onConnect={(e) => void connect(e)}
           keyAsk={keyAsk}

@@ -106,6 +106,11 @@ test('providers: sign-in scopes per mode, personal Microsoft accounts on the con
   assert.ok(ms.signIn.write.includes('Mail.Send'));
   assert.equal(g.redirectUri, 'com.googleusercontent.apps.123-abc:/oauthredirect');
   assert.ok(g.access.read.includes('drive.readonly') && !g.access.read.includes('auth/drive '));
+  // Apps Script and Gmail settings only with writing (the phones check read-only tokens against their own read list).
+  for (const s of ['script.projects', 'script.scriptapp', 'gmail.settings.basic']) {
+    assert.ok(g.access.write.includes(`auth/${s}`) && g.signIn.write.includes(`auth/${s}`), s);
+    assert.ok(!g.access.read.includes('auth/script') && !g.signIn.read.includes(`auth/${s}`), s);
+  }
   assert.deepEqual(v.providers({ TASKDESK_CLOUD_CLIENTS: 'off' }), []);
 });
 
@@ -236,4 +241,15 @@ test('a failed approval on the phone ends the request with why (not denied); Try
   // A request that was denied cannot be "tried again" from the phone.
   v.deny('', id);
   assert.equal((await phonePost(['api', 'vault', 'grants', id, 'retry'], {})).status, 400);
+});
+
+test('toolMode: Apps Script and Gmail filter tools of Google need writing, also the read-only ones', async () => {
+  const { toolMode } = await import('./vaultmcp.ts');
+  const g = { provider: 'google' as const };
+  assert.equal(toolMode(g, 'search_gmail_messages', true), 'read');
+  assert.equal(toolMode(g, 'get_script_project', true), 'write');
+  assert.equal(toolMode(g, 'list_script_deployments', true), 'write');
+  assert.equal(toolMode(g, 'list_gmail_filters', true), 'write');
+  assert.equal(toolMode(g, 'send_gmail_message', false), 'write');
+  assert.equal(toolMode({ provider: 'microsoft' }, 'list-mail-rules', true), 'read');
 });

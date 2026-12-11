@@ -1670,9 +1670,10 @@ body.has-netbar .app { height: calc(100% - var(--netbar-h)); }
 .dock-archive-row .dock-archive { flex: none; }
 .dock-archive-row .dock-hint { margin: 0; }
 
-/* No connection to the service (App.tsx, api.ts setViewOnly): the last copy shows, but the reply box, the
-   open cards and New task (also a .composer) cannot be used until it is back. */
-body.view-only .composer, body.view-only .dock { opacity: 0.55; pointer-events: none; }
+/* No connection to the service (App.tsx, api.ts setViewOnly): the last copy shows, but the open cards and New task
+   (.composer.big) cannot be used until it is back. A task's reply box still takes text (its draft, kept per task);
+   only sending waits (Chat.tsx send; its dimmed Send is in css/offline-reply.css). */
+body.view-only .composer.big, body.view-only .dock { opacity: 0.55; pointer-events: none; }
 
 /* Settings (⌘,, web/Settings.tsx): one screen over the whole window. Left the sections, right the open one,
    like the Mac's own settings windows. The heavy sections are the old dialogs, drawn flat (.dialog.embedded). */
@@ -1782,7 +1783,6 @@ input.switch:disabled { opacity: 0.5; }
 .sc-sm { flex: none; display: inline-grid; place-items: center; width: 16px; height: 16px; }
 .sc-mark svg { width: 11px; height: 11px; }
 .sc-mark.ok { background: color-mix(in srgb, var(--live) 16%, transparent); color: var(--live); }
-.sc-mark.ok.agent { background: var(--live); color: var(--on-action); }
 .sc-steps { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
 .sc-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
 .sc-actions kbd { margin-left: 4px; }
@@ -1815,7 +1815,7 @@ input.switch:disabled { opacity: 0.5; }
 @media (max-width: 520px) { .bug-parts { flex-direction: column; } .bug-shot { flex-basis: auto; } }
 
 /* Only the Mac app has the window buttons in the page's corner; Windows and Linux keep the system's title bar. */
-.electron.mac-app { --mac-buttons: 84px; }
+.electron.mac-app { --mac-buttons: 84px; --mac-titlebar: 40px; }
 .electron .lightbox-bar,
 .electron .settings-top,
 .electron .wdg-full-head,
@@ -2310,7 +2310,7 @@ button.mrow.team-more { border-top: 1px solid var(--line); }
 
 /* Claude usage of the account new tasks use, under the CPU/RAM line; a click opens the accounts (⇧A). */
 
-:root { --netbar-h: 30px; --bar-h: 44px; --foot-h: 49px; --mac-buttons: 0px; --bot-tint: #8a8f98; }
+:root { --netbar-h: 30px; --bar-h: 44px; --foot-h: 49px; --mac-buttons: 0px; --frame-inset: calc(var(--mac-buttons) + 108px); --bot-tint: #8a8f98; }
 /* A Bot's task in the lists: its face in a small tile before the title, its name in the second line. */
 .srow-botname { font-weight: 500; color: var(--ink-muted); }
 .srow-now .srow-botname { color: var(--ink-muted); }
@@ -3439,3 +3439,4 @@ button.sound-chip { padding: 0 11px; }
 .sound-chip .sound-x { padding: 0 9px 0 2px; opacity: 0.7; }
 .sound-chip .sound-x:hover { opacity: 1; }
 .sound-add { box-shadow: inset 0 0 0 1px var(--line); background: none; }
+

@@ -10,7 +10,7 @@ import { cleanEnv } from './env.ts';
 import { isServer } from './mode.ts';
 import { claudeLoginEnv } from './accounts.ts';
 import { getPerson, isMultiplayer, type Person } from './people.ts';
-import { runAsCommand, stopRunAs } from './runas.ts';
+import { runAsCommand, stopRunAs, tmpKeyForTask } from './runas.ts';
 import { currentPerson } from './settings.ts';
 import { getTask, onChange, type Task } from './store.ts';
 
@@ -64,7 +64,7 @@ export function openTerminal(opts: {
     person = terminalPerson(opts.taskId);
     unit = `td-term-${id}`;
     // The wrapper runs `bash -l` with these arguments; it sets HOME, PATH and the rest itself.
-    const cmd = runAsCommand(person, 'pty', opts.command ? ['-i', '-c', opts.command] : [], { cwd: opts.cwd, env: { TERM: 'xterm-256color', COLUMNS: '100', LINES: '24' }, unit });
+    const cmd = runAsCommand(person, 'pty', opts.command ? ['-i', '-c', opts.command] : [], { cwd: opts.cwd, env: { TERM: 'xterm-256color', COLUMNS: '100', LINES: '24' }, unit, ...(opts.taskId ? { tmp: tmpKeyForTask(opts.taskId) } : {}) });
     proc = pty.spawn(cmd.file, cmd.args, { name: 'xterm-256color', cols: 100, rows: 24, cwd: '/', env: { PATH: '/usr/sbin:/usr/bin:/sbin:/bin', LANG: process.env.LANG || 'C.UTF-8', TERM: 'xterm-256color' } });
   } else {
     // A systemd service has no SHELL: bash on a server.

@@ -14,7 +14,7 @@ process.env.TASKDESK_CLAUDE = path.join(dir, 'no-claude');
 
 const store = await import('./store.ts');
 const voice = await import('./voice.ts');
-const { send, retryVoiceMessage } = await import('./runner.ts');
+const { send, retryVoiceMessage, cancelVoiceMessage } = await import('./runner.ts');
 
 /** A 16 kHz mono 16-bit WAV of `seconds` silence. */
 function wav(seconds: number): Buffer {
@@ -197,6 +197,18 @@ test('a new task with a voice message: a text sent while it is held shows below 
   assert.equal(users()[1].kind === 'user' && users()[1].text, 'Für Taskdesk');
 });
 
+test('a failed transcription names a recording the agent gets a copy of: only one sent to its own task', () => {
+  voice._resetVoice(async () => 'x');
+  const v = voice.saveVoice(wav(1), 'bob');
+  assert.equal(voice.claimVoice(v.id, 'task-a'), true);
+  const msg = voice.voiceForAgent('', { state: 'failed', text: '', error: 'down' }, v.id);
+  assert.deepEqual(voice.taskVoiceFiles(msg, 'task-a'), [voice.voiceFile(v.id)]);
+  assert.deepEqual(voice.taskVoiceFiles(msg, 'task-b'), [], 'another task does not get it');
+  const other = voice.saveVoice(wav(1), 'bob');
+  assert.deepEqual(voice.taskVoiceFiles(`see ${voice.voiceFile(other.id)}`, 'task-a'), [], 'a recording not sent anywhere');
+  assert.deepEqual(voice.taskVoiceFiles(`see ${voice.voiceFile(v.id).replace('.wav', '.json')}`, 'task-a'), [], 'only the audio');
+});
+
 test('"Transcribe again": a voice message that failed or heard nothing is transcribed again, once at a time', async () => {
   voice._resetVoice(async () => '');
   const task = store.createTask({ prompt: 'x', cwd: dir, model: 'sonnet' });
@@ -243,4 +255,62 @@ test('what the agent reads after "Transcribe again"', () => {
   // It read nothing of it (silence, no typed text): the message as if it had worked the first time.
   assert.match(voice.retriedForAgent('', done, 'x', false), /^Bitte deployen\.\n\n\[Taskdesk: this came as a voice message/);
   assert.equal(voice.retriedForAgent('Hi', { state: 'failed', text: '', error: 'down' }, 'x', true), '');
+});
+
+test('Cancel on a voice message still transcribing: the engine is told to stop, it fails at once, the task goes on (#1238)', async () => {
+  let signal: AbortSignal | undefined;
+  // An engine that never answers and ignores the stop: the wait still ends at once.
+  voice._resetVoice(async (_w, _l, _p, s) => {
+    signal = s;
+    return new Promise<string>(() => {});
+  });
+  const task = store.createTask({ prompt: 'x', cwd: dir, model: 'sonnet' });
+  store.updateTask(task.id, { status: 'input', pending: 'done' });
+  const v = voice.saveVoice(wav(2), null);
+  const sent = send(task.id, '', 'continue', 'person', undefined, { voice: v });
+  const ev = () => store.getEvents(task.id).find((e) => e.kind === 'user')!;
+  await until(() => ev()?.kind === 'user');
+  assert.equal(ev().kind === 'user' && ev().voice?.state, 'pending');
+  // A message sent meanwhile waits behind it.
+  const later = voice.voiceGate(task.id).before;
+  assert.notEqual(later, undefined);
+  let through = false;
+  void Promise.resolve(later).then(() => (through = true));
+  assert.equal(cancelVoiceMessage(task.id, ev().id), null);
+  assert.equal(signal?.aborted, true, 'the engine got the stop');
+  await until(() => {
+    const e = ev();
+    return e.kind === 'user' && e.voice?.state === 'failed';
+  });
+  const e = ev();
+  assert.equal(e.kind === 'user' && e.voice?.error, voice.CANCELLED);
+  await until(() => through);
+  assert.equal(through, true, 'the voice gate is free');
+  await sent;
+  // Not transcribing any more: nothing to cancel; "Transcribe again" works on it.
+  assert.match(cancelVoiceMessage(task.id, ev().id) ?? '', /not being transcribed/);
+  assert.match(cancelVoiceMessage(task.id, 'nope') ?? '', /No such voice message/);
+  assert.equal(voice.cancelVoice(v.id), false);
+  voice._resetVoice(async () => 'Doch noch.');
+  assert.equal(retryVoiceMessage(task.id, ev().id), null);
+  await until(() => {
+    const x = ev();
+    return x.kind === 'user' && x.voice?.state === 'done';
+  });
+});
+
+test('a cancelled transcription is not tried again, and the agent gets the audio path', async () => {
+  let calls = 0;
+  voice._resetVoice(async (_w, _l, _p, s) => {
+    calls++;
+    return new Promise<string>((_, fail) => s.addEventListener('abort', () => fail(new Error('aborted by the engine'))));
+  });
+  const v = voice.saveVoice(wav(1), null);
+  const r = voice.voiceResult(v.id);
+  await until(() => calls === 1);
+  assert.equal(voice.cancelVoice(v.id), true);
+  assert.deepEqual(await r, { state: 'failed', text: '', error: voice.CANCELLED });
+  await new Promise((ok) => setTimeout(ok, 50));
+  assert.equal(calls, 1);
+  assert.match(voice.voiceForAgent('Kurz dazu', await r, v.id), /^Kurz dazu\n\n\[Taskdesk: a voice message came with this, but its transcription was cancelled\. The audio is .*\.wav/);
 });

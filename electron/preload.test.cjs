@@ -32,6 +32,9 @@ const EXPECTED_ONLY_ON = {
   askPermission: ['darwin'],
   chromeProfiles: ['darwin'],
   useChromeSignIn: ['darwin'],
+  appleSpeech: ['darwin'],
+  setAppleSpeech: ['darwin'],
+  appleSpeechTest: ['darwin'],
 };
 
 test('every platform gets the same calls, except the named ones', () => {
@@ -49,7 +52,7 @@ test('every platform gets the same calls, except the named ones', () => {
 test('the shared settings are there everywhere', () => {
   for (const platform of PLATFORMS) {
     const has = exposed(platform);
-    for (const name of ['dictate', 'bringToFront', 'capture', 'openApproval', 'updateNow', 'updateProgress', 'onUpdateProgress', 'updateChannel', 'setUpdateChannel', 'changeServer', 'joinServer', 'setupServer', 'serverSetupStart', 'serverSetupState', 'onServerSetup', 'serverSetupJoin', 'serverSetupForget', 'setLanguage', 'openCreateServer']) {
+    for (const name of ['dictate', 'bringToFront', 'capture', 'openApproval', 'updateNow', 'updateProgress', 'onUpdateProgress', 'appUpdate', 'onAppUpdate', 'updateChannel', 'setUpdateChannel', 'changeServer', 'joinServer', 'setupServer', 'serverSetupStart', 'serverSetupState', 'onServerSetup', 'serverSetupJoin', 'serverSetupForget', 'setLanguage', 'openCreateServer', 'oauthCallbackStart', 'oauthCallbackExpect', 'oauthCallbackCancel', 'onOAuthCallbackDone']) {
       assert.ok(has.includes(name), `${name} on ${platform}`);
     }
   }

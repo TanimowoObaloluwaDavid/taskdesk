@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 /// GET /api/server-update (server/serverupdate.ts `ServerUpdate`, with `admin`, `admins` and `version`).
 struct ServerUpdate: Codable, Equatable {
@@ -58,6 +59,14 @@ enum TrackSource {
         Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt" ? "testflight" : "unknown"
     }
     static var build: Int { Int(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "") ?? 0 }
+    /// What the server's Versions list (Settings › General on the web, server/devices.ts) shows for this phone: its
+    /// version, a stable id per install and the device's kind ("iPhone", "iPad").
+    static var deviceQuery: String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        let id = UIDevice.current.identifierForVendor?.uuidString.lowercased() ?? "ios"
+        let enc = { (s: String) in s.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+"))) ?? "" }
+        return "&version=\(enc(version))&device=\(enc(id))&name=\(enc(UIDevice.current.model))"
+    }
 }
 
 /// The server's state in a few words: web/serverinfo.ts, the same cases (web/serverinfo.cases.json) run by

@@ -27,6 +27,8 @@ import { availableMb } from './places.ts';
 import { setChannelBusy } from './awake.ts';
 import { isToolSpawn, Leases } from './awakelease.ts';
 import { lastSystem } from './system.ts';
+import { pkgVersion, running } from './serverversion.ts';
+import { computerChannel } from './serverupdate.ts';
 import { addGrant, allowed, askHere, dismissHere, forgetPhoneHere, guardFile, guardInfo, hasHelper, pair, pairBegin, revokeGrant, setGuardHere, unpair } from './macguardmac.ts';
 
 /** The same file: real paths (links resolved, also of a file not there yet), case-insensitive like APFS on the Mac. */
@@ -251,7 +253,7 @@ function connect(server: string) {
     status.error = null;
     // caps "spawn": this Mac runs whole task sessions for the server (procs below). "logins-bind": the logins helper
     // here is the signed bundle (asked first, at most 3 s).
-    void Promise.race([refreshBind().catch(() => false), new Promise((r) => setTimeout(r, 3_000))]).then(() => send({ t: 'hello', host: process.env.TASKDESK_MAC_NAME || os.hostname().replace(/\.local$/, ''), version: process.env.npm_package_version ?? '', agent: AGENT, platform: process.platform, caps: ['spawn', 'resume', 'passkey', 'guard', 'guard-ask', 'guard-pair2', 'logins-ask', 'items', ...(hasHelper() ? ['guard-set'] : []), ...(hasLoginsHelper() ? ['logins-key', 'logins-share'] : []), ...(canBindHere() ? ['logins-bind'] : [])], guard: guardInfo(), home: os.homedir(), ...machine() }));
+    void Promise.race([refreshBind().catch(() => false), new Promise((r) => setTimeout(r, 3_000))]).then(() => send({ t: 'hello', host: process.env.TASKDESK_MAC_NAME || os.hostname().replace(/\.local$/, ''), version: process.env.npm_package_version || pkgVersion() || '', commit: running()?.commit.slice(0, 7), channel: computerChannel() ?? 'edge', agent: AGENT, platform: process.platform, caps: ['spawn', 'resume', 'passkey', 'guard', 'guard-ask', 'guard-pair2', 'logins-ask', 'items', ...(hasHelper() ? ['guard-set'] : []), ...(hasLoginsHelper() ? ['logins-key', 'logins-share'] : []), ...(canBindHere() ? ['logins-bind'] : [])], guard: guardInfo(), home: os.homedir(), ...machine() }));
     stats = setInterval(() => send({ t: 'stats', ...machine() }), 60_000);
     stats.unref();
   });

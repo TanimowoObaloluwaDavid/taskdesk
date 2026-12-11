@@ -88,7 +88,7 @@ export const SETUP_ITEMS: SetupItem[] = [
       steps: ['Sign in to GitHub opens a terminal here and github.com/login/device in your browser. Type the code the terminal shows on that page and authorize "Taskdesk Agents". That is all bug reports need (Report a bug, ⇧Q).', 'Agents should code for you too? Pick the repositories they may work in (all, or only some) on the page the terminal links. Only those: change them any time at github.com/settings/installations.'],
     },
     agent: {
-      how: 'Check `gh auth status`. When it is not signed in, put the sign-in on a command card for the person: `taskdesk github login` (Taskdesk\'s GitHub App: the terminal shows a one-time code, the person types it at github.com/login/device; that alone is enough for bug reports). Then ask whether agents should code for them too; only then the person picks the repositories (the link the terminal shows, github.com/apps/taskdesk-agents/installations/new). A repository agents cannot reach later: the person adds it at github.com/settings/installations (Taskdesk Agents › Configure). Never ask for a token in the chat.',
+      how: 'Check `gh auth status`. When it is not signed in, put the sign-in on a command card for the person: `taskdesk github login` (Taskdesk\'s GitHub App: the terminal shows a one-time code, the person types it at github.com/login/device; that alone is enough for bug reports). Then ask whether agents should code for them too; only then the person picks the repositories (the link the terminal shows, github.com/apps/taskdesk-agents/installations/new, or the own app\'s when the person set one in Settings › GitHub; `taskdesk github app` shows it). A repository agents cannot reach later: the person adds it at github.com/settings/installations (the app › Configure). Never ask for a token in the chat.',
       you: 'Type a one-time code at github.com/login/device (and, to let agents code, pick the repositories)',
       check: '`gh auth status` shows the login; `GET /api/setup-items`: github done',
     },
@@ -246,12 +246,12 @@ export const SETUP_ITEMS: SetupItem[] = [
       open: 'connectors',
       label: 'Open connectors',
       steps: [
-        'Server (recommended): phone app › Settings › Protected › Add Google or Microsoft account. Pick read only or with writing.',
+        'Server with protected sign-in set up (the phone app then shows Add Google and Add Microsoft): phone app › Settings › Protected › Protected accounts › Add Google (or Add Microsoft). Pick read only or with writing.',
         'Or an open connector: taskdesk search google (or ms365), then taskdesk add <name>, and sign in.',
       ],
     },
     agent: {
-      how: 'Ask which mail and calendar the person uses (Google or Microsoft, which addresses). Server with the phone paired: recommend protected connectors (the sign-in stays in the phone Keychain, each task asks once with fingerprint or face, read only or with writing): the person adds the account on the phone under Settings › Protected; nothing to install here. Else (a Mac, no phone, or they want it always on): an open connector through the kit (`taskdesk search google` / `ms365`, `taskdesk add <name> --account <a>`), sign-in in the browser.',
+      how: 'Ask which mail and calendar the person uses (Google or Microsoft, which addresses). Protected connectors only when `GET /api/me` says `caps.vault: true` (this server has a Google or Microsoft sign-in set up for them) and the phone is paired: then recommend them (the sign-in stays in the phone Keychain, each task asks once with fingerprint or face, read only or with writing): the person adds the account in the phone app under Settings › Protected › Protected accounts › Add Google (or Add Microsoft); nothing to install here. Without `caps.vault` the phone app shows no Add button there (only "Taskdesk on the server has no sign-in set up for protected accounts yet."): never offer or describe the protected kind then. Else (a Mac, no phone, or they want it always on): an open connector through the kit (`taskdesk search google` / `ms365`, `taskdesk add <name> --account <a>`), sign-in in the browser.',
       you: 'Sign in to the mail account (in the phone app for the protected kind)',
       check: '`GET /api/setup-items`: mail done (a Google or Microsoft connector, or a protected account); one read-only call (list the calendars) works',
     },
@@ -261,25 +261,44 @@ export const SETUP_ITEMS: SetupItem[] = [
     title: 'Computer use (Cua Driver)',
     optional: true,
     about: 'Only if you want it: agents use apps on this computer in the background, without taking your mouse. Off in Settings › Features › Computer use. After your yes, the desktop app installs it and keeps it up to date.',
-    only: 'mac',
-    manual: { label: 'Show steps', steps: ['After your yes to computer use (the welcome tour, or Settings › Features › Computer use), the desktop app installs Cua Driver and its connector and keeps it up to date. On a Mac that needs an admin account (the first account of every Mac). If it is still missing, open the welcome tour again (⌘K › Welcome tour) and let it install what is missing.', 'In a terminal: cua-driver permissions grant. It walks you through Accessibility and Screen Recording for Cua Driver in System Settings › Privacy & Security.', 'Then: taskdesk add cua-driver.'] },
+    // On a Mac's own service it is about this Mac; on a server about the person's computer (the desktop app that joined
+    // it). Not only on a Mac: a server left it out, so a yes in the welcome tour (whose permissions screen a server
+    // cannot show) never came back as something the setup session offers to install.
+    manual: { label: 'Show steps', steps: ['After your yes to computer use (the welcome tour\'s permissions screen, or Settings › Features › Computer use: on), the desktop app installs Cua Driver and its connector and keeps it up to date. On a Mac that needs an admin account (the first account of every Mac). If it is still missing, open the welcome tour again (⌘K › Welcome tour) and let it install what is missing.', 'In a terminal: cua-driver permissions grant. It walks you through Accessibility and Screen Recording for Cua Driver in System Settings › Privacy & Security.', 'Then: taskdesk add cua-driver.'] },
     agent: {
-      how: 'Ask first, in one card, whether agents should use apps on this computer at all (for apps without a website; most tasks need none). A no: turn computer use off (`POST /api/settings` with `{features: {computerUse: false}}`), decline this item and ask for no permission. A yes: before each macOS prompt, say in one sentence what it is for (Accessibility: Cua Driver presses buttons and types; Screen Recording: it sees the app). A yes also turns computer use on (`POST /api/settings` with `{features: {computerUse: true}}`): only then does the desktop app install Cua Driver (electron/cuadriver.cjs: Cua AI\'s signed release into /Applications/CuaDriver.app with ~/.local/bin/cua-driver, plus its connector, within about a minute; it keeps an installed one up to date without asking; a standard macOS account cannot write /Applications, then the app\'s log says so and nothing is installed). To install it now, start the welcome tour\'s install: `POST /api/install` with `{only: ["cua"]}`, then `GET /api/install` until it is ready (an item that failed shows its error); on the desktop app\'s own service that install is the app\'s (it must be open), never a second installer. Without its connector, add it (`taskdesk add cua-driver`). Read the two permissions with `cua-driver permissions status --json`; when one is off, run `cua-driver permissions grant` (opens a guide window).',
+      how: 'Never install Cua Driver, turn computer use on or ask for its permissions without the person\'s explicit yes in this chat (a card answer): a yes in the welcome tour followed by Skip on its permissions screen is "not now" (computer use stays off, this item is Later), so only offer it. Ask first, in one card, whether agents should use apps on this computer at all (for apps without a website; most tasks need none). A no: turn computer use off (`POST /api/settings` with `{features: {computerUse: false}}`), decline this item and ask for no permission. A yes: before each macOS prompt, say in one sentence what it is for (Accessibility: Cua Driver presses buttons and types; Screen Recording: it sees the app). A yes also turns computer use on (`POST /api/settings` with `{features: {computerUse: true}}`): only then does the desktop app install Cua Driver (electron/cuadriver.cjs: Cua AI\'s signed release into /Applications/CuaDriver.app with ~/.local/bin/cua-driver, plus its connector, within about a minute; it keeps an installed one up to date without asking; a standard macOS account cannot write /Applications, then the app\'s log says so and nothing is installed). To install it now, start the welcome tour\'s install: `POST /api/install` with `{only: ["cua"]}`, then `GET /api/install` until it is ready (an item that failed shows its error); on the desktop app\'s own service that install is the app\'s (it must be open), never a second installer. Without its connector, add it (`taskdesk add cua-driver`). Read the two permissions with `cua-driver permissions status --json`; when one is off, run `cua-driver permissions grant` (opens a guide window).',
       you: 'Switch on Accessibility and Screen Recording for Cua Driver once in System Settings',
       check: '`GET /api/mac-permissions`: accessibility and screenRecording are true; `GET /api/setup-items`: cua done',
+    },
+    server: {
+      title: 'Computer use on your computer (Cua Driver)',
+      about: 'Only if you want it: agents use apps on your computer in the background, without taking your mouse. Off in Settings › Features › Computer use. After your yes, the desktop app on your computer installs it and keeps it up to date.',
+      manual: {
+        open: 'features',
+        label: 'Open Features',
+        steps: [
+          'Settings › Features › Computer use: on. The desktop app on your computer then installs Cua Driver within about a minute (on a Mac it needs an admin account, the first account of every Mac).',
+          'Mac: in a terminal there, cua-driver permissions grant. It walks you through Accessibility and Screen Recording for Cua Driver in System Settings › Privacy & Security.',
+          'Windows: nothing more to do. Linux: install Cua Driver yourself (github.com/trycua/cua); the desktop app finds it.',
+        ],
+      },
+      agent: {
+        how: 'Ask first, in one card, whether agents should use apps on the person\'s computer at all (for apps without a website; most tasks need none), unless the welcome tour already got a yes (`GET /api/settings`: `features.computerUse` true; the tour on a server skips its permissions screen, so this item is where it gets installed). A no: turn computer use off (`POST /api/settings` with `{features: {computerUse: false}}`) and decline this item. A yes: turn it on (`POST /api/settings` with `{features: {computerUse: true}}`); the desktop app on the person\'s computer then installs Cua Driver by itself (electron/cuadriver.cjs, about a minute; the app must be open and connected to this server). It needs the person\'s computer: when none is paired, say so and leave the item open until the desktop app joined. On a Mac check it with `run_on_mac`: `test -x ~/.local/bin/cua-driver && ~/.local/bin/cua-driver permissions status --json`. Missing after a few minutes: the Mac account may not be an admin (it cannot write /Applications); say so. Installed: before the macOS prompts, say in one sentence what each is for (Accessibility: Cua Driver presses buttons and types; Screen Recording: it sees the app), then run `~/.local/bin/cua-driver permissions grant` with `run_on_mac` (opens a guide window there) and check the status again until both are true. Windows: the desktop app installs and runs it, no permissions. Linux: the person installs Cua Driver themselves. Then mark the item done (`POST /api/setup-items/cua` with `{action: "done"}`).',
+        you: 'Switch on Accessibility and Screen Recording for Cua Driver once in System Settings (Mac)',
+        check: '`run_on_mac`: `cua-driver permissions status --json` shows accessibility and screen_recording true (Mac), or the computer says it has Cua Driver (Windows); then `POST /api/setup-items/cua` done',
+      },
     },
   },
   {
     id: 'dictation',
-    title: 'Dictation',
-    about: 'Hold fn and speak: the text is typed where your cursor is, in any app. It runs on this computer.',
-    only: 'mac',
+    title: 'Speech to text',
+    about: 'Speak instead of typing: voice messages, and in the desktop app on a Mac hold fn to dictate into any app. A model on this computer turns speech into text; nothing leaves it.',
     optional: true,
-    manual: { label: 'Show steps', steps: ['Dictation needs whisper.cpp and llama.cpp (Homebrew: brew install whisper-cpp llama.cpp) and their models, about 3 GB in ~/.taskdesk/models. The setup session downloads them for you.', 'System Settings › Keyboard: "Press 🌐 key to" → Do Nothing.', 'Allow Accessibility, Input Monitoring and Microphone for Taskdesk (the welcome tour has a screen for it).'] },
+    manual: { open: 'voice', label: 'Open Voice', steps: ['Settings › Voice: pick "A model on this machine", then Download on the model marked Recommended for your languages (about 200 MB to 1 GB).', 'Or pick a cloud service there (OpenAI, OpenRouter, xAI, ElevenLabs or your own server) and paste its key.', 'On a Mac, for hold fn: System Settings › Keyboard › "Press 🌐 key to" → Do Nothing, and allow Accessibility, Input Monitoring and Microphone for Taskdesk (the welcome tour has a screen for it).'] },
     agent: {
-      how: 'Check `GET /api/dictate` (installed). When it is not: the desktop app does not bring it (its install step has Claude Code, the GitHub CLI and Cua Driver only). With Homebrew, run `brew install whisper-cpp llama.cpp` and download the three models into ~/.taskdesk/models with the same URLs as the Dictation block of scripts/install.sh (github.com/taskdeskdev/taskdesk) (ggml-large-v3-turbo-q5_0.bin and ggml-silero-v5.1.2.bin for whisper.cpp, Qwen3-4B-Instruct-2507-Q4_K_M.gguf for the clean-up; about 3 GB, wait for it). Without Homebrew, ask the person once whether they want it, and decline the item when not. Never send the person to a git clone or `./scripts/install.sh`: that is only for people who develop Taskdesk (a Taskdesk run from a checkout, where `./scripts/install.sh` again does all of it). Then tell the person to set System Settings › Keyboard › "Press 🌐 key to" to Do Nothing, hold fn once and speak. The permissions are the welcome tour\'s screen; point to it when one is off.',
-      you: 'Set the 🌐 key to Do Nothing; hold fn and say a sentence',
-      check: '`GET /api/dictate`: installed true; the person says the test sentence appeared',
+      how: 'Read `GET /api/speech`: `status.installed` says whether speech to text works, `models[]` has each local model with its `role` (recommended, faster, accurate) for the person\'s languages (`prefs.languages`; set them with `POST /api/speech/prefs {languages: ["de","en"]}` when you know them). Ask once in one card: a model on this machine (private, free, recommended) or a cloud service with their key. Local: `POST /api/speech/models/<id>/use` with the recommended model\'s id (url-encoded) downloads, checks and selects it; poll `GET /api/speech` until that model\'s `state` is `installed`. Cloud: `POST /api/speech/prefs {engine: "cloud", cloud: {provider}}`; the key is the person\'s to type in Settings › Voice, never yours. On a shared server only admins download models. On a Mac, for hold fn, tell the person to set System Settings › Keyboard › "Press 🌐 key to" to Do Nothing; the permissions are the welcome tour\'s screen.',
+      you: 'Pick a model or a cloud service; then say a sentence into the mic',
+      check: '`GET /api/speech`: status.installed true; `POST /api/speech/test` with a short WAV gives text',
     },
   },
   {
@@ -371,7 +390,16 @@ export const itemsFor = (platform: Platform, list: SetupItem[] = SETUP_ITEMS) =>
   const here = list.filter((i) => !i.only || i.only === platform).map(({ server, ...i }): SetupItem => (server && platform === 'server' ? { ...i, ...server } : i));
   // A computer's list follows the setup session's order too (the model from the tour first), so the checklist beside
   // the session ticks from the top down.
-  return orderBy(here, platform === 'server' ? SERVER_FIRST : ['model', ...COMPUTER_FIRST]);
+  const ordered = orderBy(here, platform === 'server' ? SERVER_FIRST : ['model', ...COMPUTER_FIRST]);
+  // On a server computer use is about the person's computer: right after the step that connects it.
+  return platform === 'server' ? after(ordered, 'cua', 'mac') : ordered;
+};
+const after = (list: SetupItem[], id: ItemId, anchor: ItemId) => {
+  const it = list.find((i) => i.id === id);
+  if (!it || !list.some((i) => i.id === anchor)) return list;
+  const rest = list.filter((i) => i !== it);
+  rest.splice(rest.findIndex((i) => i.id === anchor) + 1, 0, it);
+  return rest;
 };
 const orderBy = (here: SetupItem[], first: ItemId[]) => {
   const rank = (i: SetupItem) => (first.includes(i.id) ? first.indexOf(i.id) : first.length);
@@ -442,6 +470,19 @@ export function phoneItemFor(items: SetupItem[], p: { listener: boolean; mesh: b
   return items.map((i) =>
     i.id !== 'iphone' ? i : { ...i, manual: { open: 'places', label: 'Show phone join code', steps: i.manual.steps.filter((s) => !s.startsWith('Settings › Phone app')) } },
   );
+}
+
+/**
+ * Computer use on a server: about the person's computer, not the server. Waits for the yes (Settings › Features ›
+ * Computer use, or the welcome tour), then for a computer; done once that computer says it has Cua Driver (cap `cua`,
+ * a Windows PC or a Linux desktop) or the setup agent checked it there and marked it (a Mac's permissions are only
+ * known on the Mac). Fixed texts only: the web translates the detail as a whole.
+ */
+export function serverCuaState(o: { allowed: boolean; computer: boolean; cua: boolean }): Detected {
+  if (!o.allowed) return { ok: false, detail: 'Waiting for your yes to computer use' };
+  if (!o.computer) return { ok: false, detail: 'Needs your computer: join this server with the desktop app' };
+  if (o.cua) return { ok: true, detail: 'Ready on your computer' };
+  return { ok: false, detail: 'Install and allow it on your computer' };
 }
 
 /** The passwords item's done text: the password managers the person's website-login vaults really come from

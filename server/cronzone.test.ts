@@ -1,0 +1,158 @@
+// Scheduled jobs in the person's time zone (#1170): "Every day 9:00" is 9:00 where the person is, whatever the
+// server's zone, across daylight saving time too.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+process.env.TZ = 'UTC'; // the server runs in UTC (the issue's setup); one test below moves it to Berlin
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'td-cronzone-'));
+fs.mkdirSync(path.join(dir, 'data', 'events'), { recursive: true });
+process.env.TASKDESK_DATA = path.join(dir, 'data');
+process.env.HOME = dir;
+process.env.TASKDESK_MOBILE = '0';
+process.env.TASKDESK_CLAUDE = path.join(dir, 'no-claude');
+
+const { nextCron, jobZone, personZone, zoneOrNull, replanJobs } = await import('./cronzone.ts');
+const { addJob, checkCron } = await import('./addjob.ts');
+const store = await import('./store.ts');
+const { callApi } = await import('./tools.ts');
+const { LOCAL_CTX } = await import('./ctx.ts');
+const { getSettings, saveSettings } = await import('./settings.ts');
+
+const LA = 'America/Los_Angeles';
+const at = (iso: string) => Date.parse(iso);
+const iso = (t: number | null) => (t === null ? null : new Date(t).toISOString());
+
+test('daily 9:00 for a person in Los Angeles fires at 9:00 there, on a server in UTC or in Berlin', () => {
+  // 10 Dec, 12:00 UTC = 04:00 in LA: the next 9:00 there is today, 17:00 UTC (PST, UTC-8). Not 09:00 UTC (1:00 AM in LA).
+  assert.equal(iso(nextCron('0 9 * * *', at('2026-12-10T12:00:00Z'), LA)), '2026-12-10T17:00:00.000Z');
+  // After today's 9:00 there: tomorrow's.
+  assert.equal(iso(nextCron('0 9 * * *', at('2026-12-10T17:00:00Z'), LA)), '2026-12-11T17:00:00.000Z');
+  // Weekdays: Fri 11 Dec 9:00 LA, then Mon 14 Dec.
+  assert.equal(iso(nextCron('0 9 * * 1-5', at('2026-12-11T17:30:00Z'), LA)), '2026-12-14T17:00:00.000Z');
+  // The day is LA's day too: 10 Dec 23:30 in LA is 11 Dec 07:30 UTC; "0 9 * * 5" (Friday) is 11 Dec 9:00 in LA.
+  assert.equal(iso(nextCron('0 9 * * 5', at('2026-12-11T07:30:00Z'), LA)), '2026-12-11T17:00:00.000Z');
+  // Without a zone: the server's (UTC here), as before.
+  assert.equal(iso(nextCron('0 9 * * *', at('2026-12-10T12:00:00Z'))), '2026-12-11T09:00:00.000Z');
+  assert.equal(iso(nextCron('0 9 * * *', at('2026-12-10T12:00:00Z'), 'Not/AZone')), '2026-12-11T09:00:00.000Z');
+  assert.equal(nextCron('bad', Date.now(), LA), null);
+
+  process.env.TZ = 'Europe/Berlin';
+  try {
+    assert.equal(iso(nextCron('0 9 * * *', at('2026-12-10T12:00:00Z'), LA)), '2026-12-10T17:00:00.000Z');
+    // The server's own zone, without one: 9:00 in Berlin (UTC+1).
+    assert.equal(iso(nextCron('0 9 * * *', at('2026-12-10T12:00:00Z'))), '2026-12-11T08:00:00.000Z');
+  } finally {
+    process.env.TZ = 'UTC';
+  }
+});
+
+test('across daylight saving time it stays 9:00 in Los Angeles', () => {
+  // Spring forward on Sun 14 Mar 2027: 9:00 PST (17:00 UTC) on Saturday, 9:00 PDT (16:00 UTC) on Sunday.
+  assert.equal(iso(nextCron('0 9 * * *', at('2027-03-13T08:00:00Z'), LA)), '2027-03-13T17:00:00.000Z');
+  assert.equal(iso(nextCron('0 9 * * *', at('2027-03-13T17:00:00Z'), LA)), '2027-03-14T16:00:00.000Z');
+  // Fall back on Sun 7 Nov 2027: 9:00 PDT (16:00 UTC) on Saturday, 9:00 PST (17:00 UTC) on Sunday.
+  assert.equal(iso(nextCron('0 9 * * *', at('2027-11-06T08:00:00Z'), LA)), '2027-11-06T16:00:00.000Z');
+  assert.equal(iso(nextCron('0 9 * * *', at('2027-11-06T16:00:00Z'), LA)), '2027-11-07T17:00:00.000Z');
+  // A time the clock skips (2:30 on 14 Mar) runs when it skipped to, 3:30 PDT; once.
+  assert.equal(iso(nextCron('30 2 * * *', at('2027-03-14T08:00:00Z'), LA)), '2027-03-14T10:30:00.000Z');
+  assert.equal(iso(nextCron('30 2 * * *', at('2027-03-14T10:30:00Z'), LA)), '2027-03-15T09:30:00.000Z');
+  // A time the clock shows twice (1:30 on 7 Nov): the first one, and the next run is the next day, not an hour later.
+  assert.equal(iso(nextCron('30 1 * * *', at('2027-11-07T07:00:00Z'), LA)), '2027-11-07T08:30:00.000Z');
+  assert.equal(iso(nextCron('30 1 * * *', at('2027-11-07T08:34:00Z'), LA)), '2027-11-08T09:30:00.000Z');
+  // Berlin too (last Sunday of March): 9:00 CET is 08:00 UTC, 9:00 CEST 07:00 UTC.
+  assert.equal(iso(nextCron('0 9 * * *', at('2027-03-27T08:00:00Z'), 'Europe/Berlin')), '2027-03-28T07:00:00.000Z');
+});
+
+test('the gap check of a cron is the same in any zone', () => {
+  assert.equal(checkCron('0 9 * * *', undefined, LA).ok, true);
+  assert.equal(checkCron('*/20 * * * *', undefined, LA).ok, false);
+  const c = checkCron('0 9 * * *', undefined, LA);
+  if (c.ok) assert.equal(new Intl.DateTimeFormat('en-US', { timeZone: LA, hour: 'numeric', hourCycle: 'h23' }).format(c.next), '09');
+});
+
+test("a job keeps the app's zone; without one it follows the person's current zone, else the server's", async () => {
+  assert.equal(zoneOrNull('america/los_angeles'), LA);
+  assert.equal(zoneOrNull('nope'), null);
+  saveSettings({ timeZone: null });
+  assert.equal(personZone(), null);
+
+  // Made in the app in Los Angeles (Repeat sends `tz`): kept with the job, its next run is 9:00 there.
+  const t = store.createTask({ prompt: 'x', cwd: dir, model: 'opus' });
+  addJob(t.id, { cron: '0 9 * * *', prompt: 'x', tz: LA });
+  let job = store.getTask(t.id)!.workflow!.jobs[0];
+  assert.equal(job.tz, LA);
+  assert.equal(new Intl.DateTimeFormat('en-US', { timeZone: LA, hour: 'numeric', minute: 'numeric', hourCycle: 'h23' }).format(job.nextRunAt), '09:00');
+  assert.ok(store.getEvents(t.id).some((e) => e.kind === 'activity' && /next run .*09:00 \(America\/Los_Angeles\)/.test(e.text)));
+
+  // An older job, without a zone, while the person's zone is not known: the server's (UTC).
+  const old = store.createTask({ prompt: 'y', cwd: dir, model: 'opus' });
+  addJob(old.id, { cron: '0 9 * * *', prompt: 'y' });
+  job = store.getTask(old.id)!.workflow!.jobs[0];
+  assert.equal(job.tz, undefined);
+  assert.equal(jobZone(old, job), null);
+  assert.equal(new Date(job.nextRunAt).getUTCHours(), 9);
+
+  // The person's app reports Los Angeles: the old job follows it at once; the one with its own zone keeps its time.
+  const before = store.getTask(t.id)!.workflow!.jobs[0].nextRunAt;
+  assert.equal((await callApi(LOCAL_CTX, 'POST', '/api/settings', { timeZone: LA })).status, 200);
+  assert.equal(getSettings().timeZone, LA);
+  job = store.getTask(old.id)!.workflow!.jobs[0];
+  assert.equal(jobZone(old, job), LA);
+  assert.equal(new Intl.DateTimeFormat('en-US', { timeZone: LA, hour: 'numeric', hourCycle: 'h23' }).format(job.nextRunAt), '09');
+  assert.equal(store.getTask(t.id)!.workflow!.jobs[0].nextRunAt, before);
+  assert.equal(replanJobs(null), 0, 'nothing more to move');
+  assert.equal((await callApi(LOCAL_CTX, 'POST', '/api/settings', { timeZone: 'Mars/Base' })).status, 400);
+
+  // A job an agent makes now (no app zone in the request) keeps the person's current zone.
+  const agent = store.createTask({ prompt: 'z', cwd: dir, model: 'opus' });
+  addJob(agent.id, { cron: '0 8 * * 1', prompt: 'z' });
+  assert.equal(store.getTask(agent.id)!.workflow!.jobs[0].tz, LA);
+
+  // Edit schedule from an app in Berlin: the new time is Berlin's and the job keeps that zone.
+  const jobId = store.getTask(t.id)!.workflow!.jobs[0].id;
+  assert.equal((await callApi(LOCAL_CTX, 'POST', `/api/tasks/${t.id}/name-job`, { jobId, cron: '0 7 * * *', tz: 'Europe/Berlin' })).status, 200);
+  job = store.getTask(t.id)!.workflow!.jobs[0];
+  assert.equal(job.tz, 'Europe/Berlin');
+  assert.equal(new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Berlin', hour: 'numeric', hourCycle: 'h23' }).format(job.nextRunAt), '07');
+});
+
+test('Repeat: the first run is now, so Scheduled shows it as the last run', () => {
+  const t = store.createTask({ prompt: 'x', cwd: dir, model: 'opus' });
+  addJob(t.id, { cron: '0 9 * * *', prompt: 'x', tz: LA, ranNow: true });
+  assert.ok(Math.abs((store.getTask(t.id)!.workflow!.jobs[0].lastRunAt ?? 0) - Date.now()) < 5000);
+});
+
+// #1183: the two ways a job is made, with the server in UTC and the person in Los Angeles; Scheduled's "Next" must say
+// the time its label says.
+const { cronWords } = await import('../web/repeat.ts');
+const laTime = (t: number) => new Intl.DateTimeFormat('en-US', { timeZone: LA, hour: 'numeric', minute: '2-digit', hourCycle: 'h23' }).format(t);
+
+test('New task Repeat with the app in Los Angeles: next run 9:00 there, as its label says (#1183)', async () => {
+  saveSettings({ timeZone: null }); // only the request's zone counts here
+  const r = await callApi(LOCAL_CTX, 'POST', '/api/tasks', { prompt: 'Morning summary', cwd: dir, provider: 'claude', model: 'opus', repeat: { cron: '0 9 * * *' }, tz: LA });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const id = (r.body as { id: string }).id;
+  const job = store.getTask(id)!.workflow!.jobs[0];
+  assert.equal(job.tz, LA);
+  assert.match(cronWords(job.cron), /9:00/);
+  assert.equal(laTime(job.nextRunAt), '09:00');
+  assert.notEqual(new Date(job.nextRunAt).getUTCHours(), 9, 'not 9:00 on the server (UTC)');
+  assert.ok(job.lastRunAt, 'the first run is now: Scheduled does not say "not run yet"');
+});
+
+test("the agent's schedule tool: next run 9:00 in the person's zone (#1183)", async () => {
+  saveSettings({ timeZone: LA }); // the person's app reported Los Angeles
+  const t = store.createTask({ prompt: 'x', cwd: dir, model: 'opus' });
+  const outcome = { ask: null, done: null };
+  const { taskdeskTools } = await import('./tools.ts');
+  const schedule = taskdeskTools(t.id, () => outcome as never).find((x) => x.name === 'schedule')!;
+  const out = (await schedule.handler({ cron: '0 9 * * *', prompt: 'Daily check', title: 'Daily check' })) as { content: { text: string }[] };
+  assert.match(out.content[0].text, /^Scheduled\. .*09:00 in America\/Los_Angeles/);
+  const job = store.getTask(t.id)!.workflow!.jobs[0];
+  assert.equal(job.tz, LA);
+  assert.match(cronWords(job.cron), /9:00/);
+  assert.equal(laTime(job.nextRunAt), '09:00');
+});

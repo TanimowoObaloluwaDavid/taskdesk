@@ -4,7 +4,8 @@
 // (the provider picker, then the server's install live), or join a server that exists (its join code).
 // The setup itself is the desktop app's (electron/main.cjs through preload: serverSetupStart, onServerSetup,
 // serverSetupJoin, serverSetupForget): the same token, watcher (electron/setupwatch.cjs) and join as the setup page,
-// with the providers' steps and the agent prompt from electron/setupclaim.cjs (CREATE, createSteps, agentPrompt).
+// with the providers' steps from electron/setupclaim.cjs (CREATE, createSteps) and, first on the provider screen, one
+// prompt for any coding agent (anyPrompt: a server the person has, or a new one at any provider).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Badge, Button, Dialog } from './ui.tsx';
 import { I } from './icons.tsx';
@@ -12,6 +13,8 @@ import { Mascot } from './Mascot.tsx';
 import { TourChoice } from './TourChoice.tsx';
 import { isTyping } from './typing.ts';
 import { serverText, useT, useTN } from './i18n.ts';
+import { pastedJoin } from './joinpaste.ts';
+import { ProviderLogo } from './providerlogos.tsx';
 
 /** Where Taskdesk Cloud will be announced (a plain link for now). */
 export const CLOUD_URL = 'https://taskdesk.dev/cloud';
@@ -31,7 +34,7 @@ export type SetupView = {
   error: string;
 };
 export type SetupProvider = { id: string; name: string; where: string; url: string; kind: 'cloud' | 'bash' | 'line'; more?: boolean; steps: string[]; userData: string; prompt: string };
-export type SetupModel = { active: boolean; saved: boolean; cloud?: string; bash?: string; view?: SetupView; joining?: boolean; trusted?: boolean; providers?: SetupProvider[] };
+export type SetupModel = { active: boolean; saved: boolean; cloud?: string; bash?: string; view?: SetupView; joining?: boolean; trusted?: boolean; providers?: SetupProvider[]; prompt?: string };
 export type SetupApp = {
   joinServer?: (code: string) => Promise<{ ok: boolean; error?: string }>;
   serverSetupStart?: () => Promise<SetupModel>;
@@ -46,7 +49,6 @@ export const setupApp = (): SetupApp | undefined => (inElectron ? (window as Win
 
 type Part = 'pick' | 'server' | 'provider' | 'watch';
 const plain = (e: KeyboardEvent) => !e.metaKey && !e.ctrlKey && !e.altKey;
-const JOIN_RE = /taskdesk:\/\/join\?\S+/i;
 const copy = (text: string) => navigator.clipboard?.writeText(text).catch(() => {});
 const ENDED = ['joined', 'gone', 'tampered', 'expired', 'noreport'];
 
@@ -68,6 +70,32 @@ export function failurePrompt(v: SetupView): string {
     .join('\n');
 }
 
+/** For a coding agent: the server is not reachable (firewall) or the watch shows an error; what to open and where. */
+export function fixPrompt(v: SetupView): string {
+  const where = [v.server.ip, v.server.meshHost, v.server.provider !== 'other' ? v.server.providerName : ''].filter(Boolean).join(' · ');
+  const port = (x?: string) => (x === 'ok' ? 'open' : x === 'fail' ? 'closed' : 'not checked yet');
+  return [
+    `My new Taskdesk server${where ? ` (${where}, Ubuntu 24.04)` : ''} is installing itself, and the Taskdesk desktop app reports a problem.`,
+    v.error ? `The app shows: ${v.error}` : null,
+    v.checks.tcp || v.checks.udp ? `Checked from my computer: 443/tcp ${port(v.checks.tcp)}, 3478/udp ${port(v.checks.udp)}.` : null,
+    v.fix ? `The app's hint for ${v.fix.name}: open ${v.fix.ports}. ${v.fix.text}` : null,
+    '',
+    'The server must accept 443/tcp, 3478/udp and 41642/udp inbound from anywhere. Open them in the firewall in front of it (the provider\'s cloud firewall or security group) with the provider\'s CLI or API and my existing login, or tell me exactly where to click in its console. Never ask me to paste an API token into the chat. Do not reinstall the server: the install goes on by itself once the ports are open, and the app joins it when it is ready.',
+    ...(v.log.length ? ['', 'What the server logged:', '```', ...v.log, '```'] : []),
+    '',
+  ]
+    .filter((l) => l !== null)
+    .join('\n');
+}
+
+/** The watch screen's one "Copy for my agent": a failed step's log first, else the reachability problem or error. */
+export function helpPrompt(v: SetupView | undefined): string {
+  if (!v) return '';
+  if (v.phase === 'failed' && v.log.length) return failurePrompt(v);
+  if (v.fix || v.error) return fixPrompt(v);
+  return '';
+}
+
 /**
  * `warn`/`setWarn`: the "Only on this computer?" dialog (the tour's Skip opens it too). `onHere`: this computer after
  * all, the tour goes on as before.
@@ -85,6 +113,8 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
   const [prov, setProv] = useState('digitalocean');
   const [more, setMore] = useState(false);
   const [flash, setFlash] = useState('');
+  // Which copy button just copied ('prompt', 'data', 'help'): its label says Copied for a moment.
+  const [copied, setCopied] = useState('');
   const [showData, setShowData] = useState(false);
   const [showLog, setShowLog] = useState(false);
   const [watchSince, setWatchSince] = useState(0);
@@ -108,6 +138,10 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
   const say = (t: string) => {
     setFlash(t);
     window.setTimeout(() => setFlash((x) => (x === t ? '' : x)), 2400);
+  };
+  const didCopy = (key: string) => {
+    setCopied(key);
+    window.setTimeout(() => setCopied((x) => (x === key ? '' : x)), 2000);
   };
   const providers = model?.providers ?? [];
   const p = providers.find((x) => x.id === prov) ?? providers[0];
@@ -146,13 +180,16 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
   const copyAgain = useCallback(() => {
     if (!p) return;
     void copy(p.userData);
-    say(tr('Copied again.'));
-  }, [p, tr]);
+    didCopy('data');
+  }, [p]);
+  // The prompt for any agent (a server the person has, or a new one anywhere); an older app sends only the provider's.
+  const anyPrompt = model?.prompt || p?.prompt || '';
   const copyPrompt = useCallback(() => {
-    if (!p) return;
-    void copy(p.prompt);
-    say(tr('The prompt is on your clipboard. Paste it into Claude Code or Codex.'));
-  }, [p, tr]);
+    if (!anyPrompt) return;
+    void copy(anyPrompt);
+    didCopy('prompt');
+    say(tr('The prompt is on your clipboard. Paste it into Claude Code, Codex or another coding agent, then watch the install here.'));
+  }, [anyPrompt, tr]);
 
   const joinNow = useCallback(() => {
     const c = code.trim();
@@ -170,6 +207,13 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
 
   const v = model?.view;
   const ended = !!v && ENDED.includes(v.phase);
+  const help = ended ? '' : helpPrompt(v);
+  const copyHelp = useCallback(() => {
+    if (!help) return;
+    void copy(help);
+    didCopy('help');
+    say(tr('Copied: paste it into Claude Code or Codex.'));
+  }, [help, tr]);
   const startOver = useCallback(() => {
     void app?.serverSetupForget?.().then(() => {
       setModel(null);
@@ -185,12 +229,13 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
   // A join code pasted anywhere on these screens: on to Join with it.
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
-      const m = JOIN_RE.exec(e.clipboardData?.getData('text') ?? '');
-      if (!m || part === 'watch') return;
-      if (!(e.target instanceof HTMLInputElement)) e.preventDefault();
+      const pasted = pastedJoin(e.clipboardData?.getData('text'), part);
+      if (!pasted) return;
+      // Always ours, also in the join field: the browser's own paste would put the code in a second time after ours.
+      e.preventDefault();
       setPart('server');
       setOpt('join');
-      setCode(m[0]);
+      setCode(pasted);
       setJoinErr('');
     };
     window.addEventListener('paste', onPaste);
@@ -244,13 +289,15 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
         if (e.key === 'Enter' && p) return act(toWatch);
       } else if (part === 'watch') {
         if (e.key === 'Enter' && v?.join && !model?.joining) return act(() => void app?.serverSetupJoin?.());
+        if (k === 'a' && help) return act(copyHelp);
+        if (k === 'c' && showData) return act(copyAgain);
         if (k === 'u') return act(() => setShowData((x) => !x));
         if (k === 'l') return act(() => setShowLog((x) => !x));
       }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [warn, part, opt, prov, shown, p, v, model?.joining, app, back, pickServer, setWarn, joinNow, serverNext, openProvider, copyAgain, copyPrompt, toWatch]);
+  }, [warn, part, opt, prov, shown, p, v, model?.joining, app, back, pickServer, setWarn, joinNow, serverNext, openProvider, copyAgain, copyPrompt, toWatch, help, copyHelp, showData]);
 
   const quiet = part === 'watch' && (!v || v.phase === 'waiting') && now - watchSince > 5 * 60_000;
 
@@ -351,54 +398,72 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
 
       {part === 'provider' && (
         <section className="tour-card tw-wide">
-          <Mascot say={tr('Pick your provider. Open it and I put what to paste on your clipboard.')} />
+          <Mascot say={tr('Got a coding agent? Hand it one prompt. Or pick your provider and I show each click.')} />
           <p className="tour-eyebrow">{tr('Set up your server')}</p>
-          <h1>{tr('Where do you rent it?')}</h1>
+          <h1>{tr('Where should your server run?')}</h1>
           {!p ? (
             <p className="muted">{tr('Preparing your setup…')}</p>
           ) : (
-            <div className="tw-prov">
-              <div className="tw-prov-list" role="radiogroup" aria-label={tr('Provider')}>
-                {shown.map((x, i) => (
-                  <TourChoice key={x.id} on={x.id === prov} k={i < 9 ? String(i + 1) : undefined} title={x.name} className="tw-prov-item" onPick={() => setProv(x.id)}>
-                    {x.where}
-                  </TourChoice>
-                ))}
-                <Button variant="ghost" size="sm" kbd="M" onClick={() => setMore((x) => !x)} aria-expanded={more} tip={tr('Show every provider (M)')}>
-                  {more ? tr('Fewer providers') : tr('More providers')}
+            <>
+              <div className="tw-agent tw-agent-top">
+                <span className="tw-agent-icon" aria-hidden>
+                  <I.terminal />
+                </span>
+                <div className="tw-agent-text">
+                  <b>{tr('Let your coding agent set it up')}</b>
+                  <span>{tr('For a server you already have or a new one at any provider. Paste the prompt into Claude Code, Codex or another coding agent. It asks before anything costs money; you watch the install here.')}</span>
+                </div>
+                <Button variant="primary" kbd="A" onClick={copyPrompt} tip={tr('Copy the prompt for your coding agent (A)')}>
+                  {copied === 'prompt' ? tr('Copied') : tr('Copy prompt')}
                 </Button>
               </div>
-              <div className="tw-prov-steps">
-                <ol className="tw-steps">
-                  {p.steps.map((s) => (
-                    <li key={s}>{s}</li>
+              <p className="tw-or">
+                <span>{tr('or do it yourself')}</span>
+              </p>
+              <div className="tw-prov">
+                <div className="tw-prov-list" role="radiogroup" aria-label={tr('Provider')}>
+                  {shown.map((x, i) => (
+                    <TourChoice key={x.id} on={x.id === prov} k={i < 9 ? String(i + 1) : undefined} title={x.name} icon={<ProviderLogo id={x.id} />} className="tw-prov-item" onPick={() => setProv(x.id)}>
+                      {x.where}
+                    </TourChoice>
                   ))}
-                </ol>
-                <div className="tw-row">
-                  <Button variant="primary" kbd="O" onClick={openProvider} tip={p.url ? tr('Copy the user data and open {name} in your browser (O)', { name: p.name }) : tr('Copy the user data (O)')}>
-                    {p.url ? tr('Open {name}', { name: p.name }) : tr('Copy the user data')}
-                  </Button>
-                  <Button variant="ghost" size="sm" kbd="C" onClick={copyAgain}>
-                    {tr('Copy again')}
+                  <Button variant="ghost" size="sm" kbd="M" onClick={() => setMore((x) => !x)} aria-expanded={more} tip={tr('Show every provider (M)')}>
+                    {more ? tr('Fewer providers') : tr('More providers')}
                   </Button>
                 </div>
-                {flash && <p className="tour-note tw-flash" role="status">{flash}</p>}
-                <div className="tw-agent">
-                  <b>{tr('Or let your agent do it')}</b>
-                  <span>{p.id === 'other' ? tr('One prompt for Claude Code or Codex: it creates the server at your provider with its command line, the user data included, and asks before anything costs money.') : tr('One prompt for Claude Code or Codex: it creates the server at {name} with its command line, the user data included, and asks before anything costs money.', { name: p.name })}</span>
-                  <Button size="sm" kbd="A" onClick={copyPrompt}>
-                    {tr('Copy prompt for my agent')}
-                  </Button>
+                <div className="tw-prov-steps">
+                  <div className="tw-prov-head">
+                    <ProviderLogo id={p.id} />
+                    <b>{p.name}</b>
+                    <Button variant="primary" size="sm" kbd="O" onClick={openProvider} tip={p.url ? tr('Copy the user data and open {name} in your browser (O)', { name: p.name }) : tr('Copy the user data (O)')}>
+                      {p.url ? tr('Open {name}', { name: p.name }) : tr('Copy the user data')}
+                    </Button>
+                  </div>
+                  <ol className="tw-steps">
+                    {p.steps.map((s) => (
+                      <li key={s}>{s}</li>
+                    ))}
+                  </ol>
+                  <div className="tw-paste">
+                    <div className="tw-paste-head">
+                      <b>{p.kind === 'line' ? tr('The line to paste') : p.kind === 'bash' ? tr('The script to paste') : tr('The user data to paste')}</b>
+                      <Button size="sm" kbd="C" onClick={copyAgain} tip={tr('Copy it again (C)')}>
+                        {copied === 'data' ? tr('Copied') : tr('Copy')}
+                      </Button>
+                    </div>
+                    <pre className="tw-paste-code">{p.userData}</pre>
+                  </div>
                 </div>
               </div>
-            </div>
+            </>
           )}
+          {flash && <p className="tour-note tw-flash" role="status">{flash}</p>}
           <div className="tour-foot">
             <Button variant="ghost" kbd="←" onClick={back}>
               {tr('Back')}
             </Button>
-            <Button variant="primary" kbd="↵" disabled={!p} onClick={toWatch}>
-              {tr('I created it, watch')}
+            <Button variant="primary" kbd="↵" disabled={!p} onClick={toWatch} tip={tr('Once your agent or you created the server (↵)')}>
+              {tr('Watch the install')}
             </Button>
           </div>
         </section>
@@ -410,7 +475,13 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
           <p className="tour-eyebrow">{tr('Your server')}</p>
           <h1>{v?.title ? serverText(v.title) : tr('Waiting for your server')}</h1>
           {v?.body && <p className="tour-lede">{serverText(v.body)}</p>}
-          {v?.error && <p className="tm-note err">{v.error}</p>}
+          {v?.error && !v.fix && v.phase !== 'failed' && !ended && (
+            <div className="tw-box bad">
+              <span className="tw-box-err">{v.error}</span>
+              <HelpButton on={copied === 'help'} onClick={copyHelp} />
+            </div>
+          )}
+          {v?.error && (v.fix || v.phase === 'failed' || ended) && <p className="tm-note err">{v.error}</p>}
           {v && v.steps.length > 0 && (
             <ul className="tour-checks tw-watch">
               {v.steps.map((s) => (
@@ -443,15 +514,14 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
                   {tr('Open {ports} in the firewall in front of the server ({name}): {text}', { ports: v.fix.ports, name: v.fix.name, text: v.fix.text })}
                 </span>
               )}
+              {v.fix && <HelpButton on={copied === 'help'} onClick={copyHelp} />}
             </div>
           )}
           {v?.phase === 'failed' && v.log.length > 0 && (
             <div className="tw-box bad">
               <b>{tr('What the server logged')}</b>
               <pre className="ti-log">{v.log.join('\n')}</pre>
-              <Button size="sm" onClick={() => (void copy(failurePrompt(v)), say(tr('Copied: paste it into Claude Code or Codex.')))}>
-                {tr('Copy for my agent')}
-              </Button>
+              <HelpButton on={copied === 'help'} onClick={copyHelp} />
             </div>
           )}
           {v?.join && !model?.joining && (
@@ -478,8 +548,8 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
             <div className="tw-box">
               <b>{p.kind === 'line' ? tr('The line for {name}', { name: p.name }) : p.kind === 'bash' ? tr('The script for {name}', { name: p.name }) : tr('The user data for {name}', { name: p.name })}</b>
               <pre className="ti-log">{p.userData}</pre>
-              <Button size="sm" onClick={copyAgain}>
-                {tr('Copy')}
+              <Button size="sm" kbd="C" onClick={copyAgain}>
+                {copied === 'data' ? tr('Copied') : tr('Copy')}
               </Button>
             </div>
           )}
@@ -519,5 +589,15 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
         </Dialog>
       )}
     </>
+  );
+}
+
+/** "Copy for my agent" next to a problem on the watch screen (A): the failed step's log or what to open, as a prompt. */
+function HelpButton({ on, onClick }: { on: boolean; onClick: () => void }) {
+  const tr = useT();
+  return (
+    <Button size="sm" kbd="A" onClick={onClick} tip={tr('Copy the problem as a prompt for Claude Code or Codex (A)')}>
+      {on ? tr('Copied') : tr('Copy for my agent')}
+    </Button>
   );
 }

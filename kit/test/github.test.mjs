@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { APP, APP_TOKEN_KEY, INSTALL_URL, appTokenAt, isGithubMcp, login, needsRenewal, onlyAppLogin, record, refresh } from '../lib/github.mjs'
+import { APP, APP_CONFIG, APP_TOKEN_KEY, DEFAULT_APP, INSTALL_URL, appFor, appProblem, appTokenAt, installUrl, isGithubMcp, login, needsRenewal, onlyAppLogin, record, refresh, setApp, tokenClientId } from '../lib/github.mjs'
 
 const tmp = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'td-gh-')), 'github-app.json')
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -26,7 +26,7 @@ function fakeGithub(routes) {
 
 test('record keeps the times as epoch ms and the login', () => {
   const r = record({ access_token: 'ghu_a', expires_in: 28800, refresh_token: 'ghr_b', refresh_token_expires_in: 15897600 }, 1000, 'octo')
-  assert.deepEqual(r, { access_token: 'ghu_a', expires_at: 1000 + 28800_000, refresh_token: 'ghr_b', refresh_expires_at: 1000 + 15897600_000, login: 'octo' })
+  assert.deepEqual(r, { client_id: APP.clientId, access_token: 'ghu_a', expires_at: 1000 + 28800_000, refresh_token: 'ghr_b', refresh_expires_at: 1000 + 15897600_000, login: 'octo' })
   assert.equal(record({ access_token: 'x' }, 5).expires_at, null)
 })
 
@@ -180,4 +180,100 @@ test('isGithubMcp matches only GitHub\'s MCP host', () => {
   assert.ok(isGithubMcp({ url: 'https://api.githubcopilot.com/mcp/readonly' }))
   assert.ok(!isGithubMcp({ url: 'https://example.com/mcp' }))
   assert.ok(!isGithubMcp({ type: 'stdio' }))
+})
+
+// Own GitHub App (self-hosting): slug + client ID next to the token; the token belongs to the app that issued it.
+const OWN = { slug: 'acme-agents', clientId: 'Iv23liAbCdEfGhIjKlMn' }
+const loadSaved = (file) => JSON.parse(fs.readFileSync(file, 'utf8'))
+
+test('appProblem: client IDs Iv1./Iv23…, slugs lowercase with single dashes', () => {
+  assert.equal(appProblem(OWN), null)
+  assert.equal(appProblem({ slug: 'old-app', clientId: 'Iv1.0123456789abcdef' }), null)
+  assert.match(appProblem({ slug: '', clientId: OWN.clientId }), /slug is missing/)
+  for (const slug of ['Acme', 'acme_agents', '-acme', 'acme-', 'acme--agents', 'a'.repeat(35), 'acme agents']) assert.match(appProblem({ slug, clientId: OWN.clientId }), /lowercase/, slug)
+  assert.match(appProblem({ slug: 'acme', clientId: '' }), /client ID is missing/)
+  for (const clientId of ['123456', 'Ov23liAbCdEfGhIjKlMn', 'iv23liAbCdEfGhIjKlMn']) assert.match(appProblem({ slug: 'acme', clientId }), /not a GitHub App client ID/, clientId)
+  // The right start: the message names what is wrong (#1185), not the start it already has.
+  for (const clientId of ['Iv1.0123', 'Iv23liAbCdEfGhIjKlM', 'Iv23li']) assert.match(appProblem({ slug: 'acme', clientId }), /too short/, clientId)
+  for (const clientId of ['Iv23liAbCdEfGhIjKlMnO', 'Iv1.0123456789abcdef0']) assert.match(appProblem({ slug: 'acme', clientId }), /too long/, clientId)
+  for (const clientId of ['Iv1.0123456789ABCDEF', 'Iv23li AbCdEfGhIjKlM', 'Iv23liAbCdEfGhIjKl-n']) assert.match(appProblem({ slug: 'acme', clientId }), /a character/, clientId)
+})
+
+test('appFor: Taskdesk Agents by default; the own app once set; a broken file means the default', () => {
+  const file = tmp()
+  assert.deepEqual(appFor(file), { ...DEFAULT_APP, own: false })
+  assert.equal(installUrl(appFor(file)), INSTALL_URL)
+  fs.writeFileSync(path.join(path.dirname(file), APP_CONFIG), JSON.stringify(OWN))
+  assert.deepEqual(appFor(file), { ...OWN, own: true })
+  assert.equal(installUrl(appFor(file)), 'https://github.com/apps/acme-agents/installations/new')
+  fs.writeFileSync(path.join(path.dirname(file), APP_CONFIG), JSON.stringify({ slug: 'acme', clientId: 'nope' }))
+  assert.equal(appFor(file).own, false)
+  fs.writeFileSync(path.join(path.dirname(file), APP_CONFIG), '{not json')
+  assert.equal(appFor(file).clientId, DEFAULT_APP.clientId)
+})
+
+test('setApp: another app drops the saved token and gh\'s copy of it; the same app keeps it', () => {
+  const file = tmp()
+  fs.writeFileSync(file, JSON.stringify({ access_token: 'ghu_old', login: 'octo', refresh_token: 'ghr_old' }))
+  const { cli, out } = fakeCli('ghu_old', ['octo'])
+  assert.deepEqual(setApp(OWN, { file, cli }), { app: { ...OWN, own: true }, changed: true, signedOut: true })
+  assert.equal(fs.existsSync(file), false)
+  assert.deepEqual(out, ['octo'])
+  assert.equal(fs.statSync(path.join(path.dirname(file), APP_CONFIG)).mode & 0o777, 0o600)
+  // Signed in again with the own app: setting the same app again keeps that sign-in.
+  fs.writeFileSync(file, JSON.stringify({ client_id: OWN.clientId, access_token: 'ghu_own', login: 'octo' }))
+  const same = fakeCli('ghu_own', ['octo'])
+  assert.deepEqual(setApp({ slug: ' acme-agents ', clientId: OWN.clientId }, { file, cli: same.cli }), { app: { ...OWN, own: true }, changed: false, signedOut: false })
+  assert.equal(loadSaved(file).access_token, 'ghu_own')
+  assert.deepEqual(same.out, [])
+  // Back to Taskdesk Agents: the own app's token goes; gh keeps a token that is not this one.
+  const other = fakeCli('gho_mine', ['octo'])
+  assert.deepEqual(setApp(null, { file, cli: other.cli }), { app: { ...DEFAULT_APP, own: false }, changed: true, signedOut: true })
+  assert.equal(fs.existsSync(file), false)
+  assert.equal(fs.existsSync(path.join(path.dirname(file), APP_CONFIG)), false)
+  assert.deepEqual(other.out, [])
+})
+
+test('setApp: a wrong client ID or slug changes nothing', () => {
+  const file = tmp()
+  fs.writeFileSync(file, JSON.stringify({ access_token: 'ghu_old', login: 'octo' }))
+  assert.throws(() => setApp({ slug: 'acme', clientId: '12345' }, { file, cli: fakeCli(null, []).cli }), /client ID/)
+  assert.throws(() => setApp({ slug: 'Acme', clientId: OWN.clientId }, { file, cli: fakeCli(null, []).cli }), /lowercase/)
+  assert.equal(appFor(file).own, false)
+  assert.equal(loadSaved(file).access_token, 'ghu_old')
+})
+
+test('login and refresh use the own app\'s client ID and record it with the token', async () => {
+  const file = tmp()
+  setApp(OWN, { file, cli: fakeCli(null, []).cli })
+  const { fetchImpl, calls } = fakeGithub({
+    'POST /login/device/code': () => ({ device_code: 'd', user_code: 'AB-CD', verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 5 }),
+    'POST /login/oauth/access_token': (b) => (b.grant_type === 'refresh_token' ? { access_token: 'ghu_2', expires_in: 28800, refresh_token: 'ghr_2' } : { access_token: 'ghu_1', expires_in: 28800, refresh_token: 'ghr_1' }),
+    'GET /user': () => ({ login: 'octo' }),
+    'GET /user/installations': () => ({ installations: [] }),
+  })
+  const lines = []
+  await login({ fetchImpl, file, log: (l) => lines.push(l), gh: () => {}, cli: { token: () => 'ghu_1', accounts: () => ['octo'], logout: () => {} }, pause: async () => {} })
+  const out = lines.join('\n')
+  assert.match(out, /your GitHub App "acme-agents"/)
+  assert.match(out, /github\.com\/apps\/acme-agents\/installations\/new/)
+  assert.doesNotMatch(out, /Bug reports work now/)
+  assert.equal(loadSaved(file).client_id, OWN.clientId)
+  assert.equal(await refresh({ fetchImpl, file, force: true, gh: () => {} }), 'renewed')
+  for (const c of calls.filter((c) => c.body)) assert.equal(c.body.client_id, OWN.clientId)
+  assert.equal(tokenClientId(loadSaved(file)), OWN.clientId)
+})
+
+test('refresh never sends a refresh token to another client ID than the one that issued it', async () => {
+  const file = tmp()
+  const now = 1_000_000_000
+  // A record from before client_id belongs to Taskdesk Agents; the app set now is another one.
+  fs.writeFileSync(file, JSON.stringify({ access_token: 'ghu_old', expires_at: now + 60_000, refresh_token: 'ghr_old', refresh_expires_at: now + 1e9, login: 'octo' }))
+  fs.writeFileSync(path.join(path.dirname(file), APP_CONFIG), JSON.stringify(OWN))
+  assert.equal(await refresh({ file, now, fetchImpl: () => assert.fail('no call to GitHub'), gh: () => assert.fail('no gh') }), 'other-app')
+  assert.equal(tokenClientId(loadSaved(file)), DEFAULT_APP.clientId)
+  // The other way round: a token of the own app, back on Taskdesk Agents.
+  const own = tmp()
+  fs.writeFileSync(own, JSON.stringify({ client_id: OWN.clientId, access_token: 'ghu_own', expires_at: now + 60_000, refresh_token: 'ghr_own', refresh_expires_at: now + 1e9 }))
+  assert.equal(await refresh({ file: own, now, fetchImpl: () => assert.fail('no call to GitHub'), gh: () => assert.fail('no gh') }), 'other-app')
 })

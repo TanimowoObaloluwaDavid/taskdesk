@@ -25,21 +25,52 @@ on:
       - 'mesh/**'
       - '.github/workflows/testflight.yml'
   workflow_dispatch:
+  # The catch-up: when the newest app change on master has no build yet (its run was replaced, or GitHub gave up on it:
+  # "The job was not acquired by Runner of type hosted even after multiple attempts", which happens after about an hour
+  # in the queue while the organization's 5 macOS runners are busy), build master's head. The job "decide" says whether.
+  schedule:
+    - cron: '17 * * * *'
 
 permissions:
   contents: write # the build tag ios-b<build>
 
-concurrency:
-  # A group per run: builds may upload side by side (each has its own build number, 2000 + the run number, and its own
-  # tag), so no build ever waits behind or is replaced by a newer one; every run finishes.
-  group: ios-testflight-${{ github.run_id }}
-  cancel-in-progress: false
-
 jobs:
+  decide:
+    # Push and by hand: always build. The hourly run: only when the newest commit on master that touches the app has
+    # no ios-b tag on it or after it, no TestFlight run is waiting or running, and no run of a commit with that change
+    # ever got a runner (a real failure needs a fix or a run by hand, not a new try every hour).
+    if: github.repository == 'taskdeskdev/taskdesk'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      build: ${{ steps.decide.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: ${{ github.event_name == 'schedule' && 0 || 1 }}
+          fetch-tags: true
+          filter: blob:none
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+        run: scripts/testflight-decide.sh
+
   testflight:
     # Needs the maintainers' App Store Connect key: only in their repository, never in forks.
-    if: github.repository == 'taskdeskdev/taskdesk'
+    needs: decide
+    if: needs.decide.outputs.build == 'true'
     name: Build and upload
+    concurrency:
+      # One group for all builds, like the other macOS jobs (#1017): at most one build runs and one waits, the newest
+      # commit. A started build always finishes; a waiting build of an older commit drops out when a newer one comes,
+      # since the newer build carries its change too. So the queue never grows, and the catch-up above makes sure the
+      # newest change still gets its build when GitHub drops a waiting one.
+      group: ios-testflight
+      cancel-in-progress: false
     environment: testflight
     # The Xcode 27 image: App Store uploads need the iOS 27 SDK from April 2027 (ITMS-90725).
     runs-on: xcode-27

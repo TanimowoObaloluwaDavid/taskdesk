@@ -185,6 +185,13 @@ test('setupLinux: the AppImage downloads and is ready; a .deb only hears of it',
   assert.equal(fs.readFileSync(app, 'utf8'), 'v2');
   assert.equal(relaunched[0].execPath, app);
   assert.equal(relaunched[1], 'exit');
+  // The app's own restart (main.cjs: linux.cjs restartApp) wins over Electron's relaunch.
+  fs.writeFileSync(app, 'old');
+  const restarted = [];
+  const own = setupLinux({ app: fakeApp, net, shell: {}, kind: 'appimage', appImage: app, api: 'api', every: 0, channel: () => 'edge', restart: () => restarted.push('restart') });
+  assert.equal(await own.now(), 'restarting');
+  assert.deepEqual(restarted, ['restart']);
+  assert.equal(relaunched.length, 2, 'no relaunch + exit of its own');
 
   const opened = [];
   const told = [];
@@ -238,23 +245,20 @@ test('channelOf reads the service channel words, trunk is edge', () => {
   assert.equal(channelOf(undefined), null);
 });
 
-test('updateChannel: env first, then the file, else stable (and a missing file is written with stable)', () => {
+test('updateChannel: env first, then the file, else stable, and it never writes the file', () => {
   const files = new Map();
   const fsx = {
     readFileSync: (f) => { if (!files.has(f)) throw new Error('ENOENT'); return files.get(f); },
-    writeFileSync: (f, t) => files.set(f, t),
+    writeFileSync: () => assert.fail('updateChannel writes nothing (#1203)'),
     mkdirSync: () => {},
   };
   assert.equal(updateChannel({ env: { TASKDESK_UPDATE_CHANNEL: 'beta' }, file: '/c', fsx }), 'beta');
   assert.equal(updateChannel({ env: {}, file: '/c', fsx }), 'stable');
-  assert.equal(files.has('/c'), false, 'only with write');
-  assert.equal(updateChannel({ env: {}, file: '/c', fsx, write: true }), 'stable');
-  assert.equal(files.get('/c'), 'stable\n');
+  assert.equal(files.has('/c'), false);
   files.set('/c', 'edge\n');
-  assert.equal(updateChannel({ env: {}, file: '/c', fsx, write: true }), 'edge');
+  assert.equal(updateChannel({ env: {}, file: '/c', fsx }), 'edge');
   files.set('/c', 'garbage\n');
-  assert.equal(updateChannel({ env: {}, file: '/c', fsx, write: true }), 'stable');
-  assert.equal(files.get('/c'), 'garbage\n', 'an existing file is never overwritten');
+  assert.equal(updateChannel({ env: {}, file: '/c', fsx }), 'stable');
 });
 
 test('setUpdateChannel writes the channel file, only a real channel, and says what the app follows', () => {
@@ -362,6 +366,37 @@ test('firstChannel: env and an existing file win; a missing file gets the build 
   assert.equal(files.get('/c'), 'garbage\n');
 });
 
+test('ownChannel: a new beta install hands on beta before its first update check, writes nothing (#1104)', async () => {
+  const { ownChannel } = require('./updater.cjs');
+  const files = new Map();
+  const fsx = {
+    readFileSync: (f) => { if (!files.has(f)) throw new Error('ENOENT'); return files.get(f); },
+    writeFileSync: () => assert.fail('nothing written'),
+    mkdirSync: () => {},
+  };
+  let asked = 0;
+  const pointer = async (n) => (asked++, n === 'stable' ? 'desktop-v0.3.60' : 'desktop-v0.3.64');
+  const own = ownChannel({ env: {}, file: '/c', fsx, pointer, current: '0.3.64' });
+  assert.equal(own.now(), 'stable', 'not asked yet');
+  assert.equal(await own.get(), 'beta', 'the Beta download, no channel file');
+  assert.equal(own.now(), 'beta');
+  assert.equal(await own.get(), 'beta');
+  assert.equal(asked, 2, 'the pointers once');
+  files.set('/c', 'edge\n');
+  assert.equal(own.now(), 'edge', 'the file (Settings › Care, the update check) wins');
+  assert.equal(ownChannel({ env: { TASKDESK_UPDATE_CHANNEL: 'stable' }, file: '/c', fsx, pointer, current: '0.3.64' }).now(), 'stable');
+  // Offline: stable for now, asked again next time.
+  let up = false;
+  const flaky = async (n) => { if (!up) throw new Error('offline'); return pointer(n); };
+  const later = ownChannel({ env: {}, file: '/none', fsx, pointer: flaky, current: '0.3.64' });
+  assert.equal(await later.get(), 'stable');
+  up = true;
+  assert.equal(await later.get(), 'beta');
+  // A pointer that never answers: get() gives up after `wait`.
+  const hung = ownChannel({ env: {}, file: '/none', fsx, pointer: () => new Promise(() => {}), current: '0.3.64', wait: 20 });
+  assert.equal(await hung.get(), 'stable');
+});
+
 test('releaseSource.pointer names the build of a pointer release', async () => {
   const api = 'https://api.github.com/repos/o/r';
   const src = releaseSource({ fetch: fakeGitHub({ [`${api}/releases/tags/desktop-beta`]: { body: '<!-- desktop: desktop-v0.3.64 -->' } }).fetch, repo: 'o/r' });
@@ -380,4 +415,37 @@ test('a release shows the name a person reads: the Taskdesk version and the buil
   const p = pickRelease(list, '0.3.94', 'o/r');
   assert.equal(p.version, '0.3.195');
   assert.equal(p.shown, '0.3.3 (build 195)');
+});
+
+test('reading the channel at start writes nothing, so a new Beta install still starts on beta (#1099)', async () => {
+  const { ownChannel, firstChannel } = require('./updater.cjs');
+  const mem = () => {
+    const files = new Map();
+    return {
+      files,
+      readFileSync: (f) => { if (!files.has(f)) throw new Error('ENOENT'); return files.get(f); },
+      writeFileSync: (f, t) => void files.set(f, t),
+      mkdirSync: () => {},
+    };
+  };
+  const pointer = async (n) => (n === 'stable' ? 'desktop-v0.3.60' : 'desktop-v0.3.64');
+  const fresh = { env: {}, file: '/c', pointer, current: '0.3.64' };
+  // What the app does now: the start-up read (ownChannel) and then the first update check.
+  const fsx = mem();
+  assert.equal(await ownChannel({ ...fresh, fsx }).get(), 'beta');
+  assert.equal(fsx.files.has('/c'), false, 'the read writes no file');
+  assert.equal(await firstChannel({ ...fresh, fsx }), 'beta');
+  assert.equal(fsx.files.get('/c'), 'beta\n');
+  // Why it must not write: a stable file before the first check keeps the Beta install on stable for good.
+  const before = mem();
+  before.writeFileSync('/c', 'stable\n'); // what the start-up read did before (updateChannel with write)
+  assert.equal(await firstChannel({ ...fresh, fsx: before }), 'stable');
+});
+
+test("main.cjs answers ipc 'update:channel' with ownChannel, which writes nothing", () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, 'main.cjs'), 'utf8');
+  const line = src.split('\n').find((l) => l.includes("ipcMain.handle('update:channel'"));
+  assert.ok(line, "no ipc 'update:channel' handler");
+  assert.match(line, /ownChannel\.get\(\)/);
+  assert.doesNotMatch(line, /write: true/);
 });

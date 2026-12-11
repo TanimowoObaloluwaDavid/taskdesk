@@ -245,6 +245,12 @@ export const I = {
       <path d="m21 11-8.6 8.6a5 5 0 0 1-7-7l8.5-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l8-8" />
     </Svg>
   ),
+  micOff: () => (
+    <Svg>
+      <path d="M9 9v3a3 3 0 0 0 5.1 2.1M15 9.3V5a3 3 0 0 0-5.9-.7" />
+      <path d="M19 10v2a7 7 0 0 1-.9 3.4M5 10v2a7 7 0 0 0 11.6 5.3M12 19v3M3 3l18 18" />
+    </Svg>
+  ),
   mic: () => (
     <Svg>
       <rect x="9" y="3" width="6" height="11" rx="3" />
@@ -588,7 +594,8 @@ function syncWaves() {
     if ((a as CSSAnimation).animationName === 'rmwave' && a.startTime !== 0) a.startTime = 0;
   }
 }
-export function RowMark({ mark }: { mark: RowMarkKind }) {
+/** `label`: English text instead of the mark's own (rowMarkLabel), translated here. */
+export function RowMark({ mark, label: own }: { mark: RowMarkKind; label?: string | null }) {
   // Every wave starts at the document timeline's origin (startTime 0), so all rows are in the same phase whenever they
   // mount, re-render or scroll into view. (A per-row negative delay drifted: rows mounted late or hidden started late.)
   const ref = useRef<HTMLSpanElement>(null);
@@ -606,7 +613,7 @@ export function RowMark({ mark }: { mark: RowMarkKind }) {
     };
   }, [mark]);
   const tr = useT();
-  const label = tr(ROW_MARK_LABEL[mark]);
+  const label = tr(own || ROW_MARK_LABEL[mark]);
   const inner =
     mark === 'working' ? null
     : mark === 'question' ? '?'

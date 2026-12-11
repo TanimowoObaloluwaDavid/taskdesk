@@ -345,6 +345,7 @@ export const DE_LOGINS: Record<string, string> = {
   '{name} was added, but its name is not clear; it shows in the list below.': '{name} wurde hinzugefügt, aber sein Name ist unklar; er erscheint in der Liste unten.',
   'It did not connect.': 'Die Verbindung hat nicht geklappt.',
   '{name} saved. Connectors that waited for it are set up now.': '{name} gespeichert. Konnektoren, die darauf gewartet haben, sind jetzt eingerichtet.',
+  'Sign in in your browser; Taskdesk hears back by itself when you are done.': 'Melde dich in deinem Browser an; Taskdesk bekommt es von selbst mit, wenn du fertig bist.',
   'Sign in in the window that opened; it closes by itself when you are done.': 'Melde dich im geöffneten Fenster an; es schließt sich von selbst, wenn du fertig bist.',
   'The sign-in did not finish: {why}.': 'Die Anmeldung wurde nicht abgeschlossen: {why}.',
   'no answer': 'keine Antwort',

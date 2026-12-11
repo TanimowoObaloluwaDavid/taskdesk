@@ -7,7 +7,7 @@ import SwiftUI
 /// it. Same words and rules as web/issues.ts.
 enum IssueRules {
     static let statuses = ["backlog", "todo", "progress", "review", "done", "canceled"]
-    static let names = ["backlog": "Todo", "todo": "To do", "progress": "Doing", "review": "To check", "done": "Done", "canceled": "Won't do"]
+    static let names = ["backlog": "Backlog", "todo": "To do", "progress": "Doing", "review": "To check", "done": "Done", "canceled": "Won't do"]
     static let priorities = ["No priority", "Urgent", "High", "Medium", "Low"]
     /// The list's sections: active work first (web/issues.ts LIST_ORDER); Done and Canceled fold below.
     static let open = ["progress", "review", "todo", "backlog"]

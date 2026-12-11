@@ -1,0 +1,61 @@
+/* Settings › Voice (web/VoiceSettings.tsx): rows with a description line, one grouped
+   "Transcribe with" dropdown, a dictionary card. */
+.row-form { display: inline-flex; align-items: center; gap: 6px; }
+.select-list li.select-heading { padding: 8px 10px 4px; font-size: var(--fs-xs); color: var(--ink-muted); cursor: default; background: none; }
+.speech-engine .select-btn { min-width: 180px; }
+.speech-engine .select-list { min-width: 260px; right: 0; left: auto; max-height: 420px; }
+.speech-opt { display: inline-flex; flex-direction: column; align-items: flex-start; text-align: left; line-height: 1.25; }
+.speech-opt-sub { font-size: var(--fs-xs); color: var(--ink-muted); }
+.speech-section { margin: 28px 0 -4px; font-size: var(--fs-lg); font-weight: 600; }
+.speech-dict-head { padding: 12px 14px 4px; }
+/* The page's parts stay the settings pane's own children (its gap); a long description shrinks instead of pushing the
+   switch or the dropdown below it, until the row is too narrow for both. */
+.speech-page { display: contents; }
+.speech-page .set-row > .set-label-2 { flex: 1 1 14rem; }
+.speech-mic-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.speech-mics { list-style: none; margin: 4px 14px 14px; padding: 0; border: 1px solid var(--line-soft); border-radius: var(--radius-lg); }
+.speech-mics li { position: relative; cursor: grab; touch-action: none; user-select: none; transition: transform 160ms ease; background: var(--surface); display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 8px 4px 12px; }
+.speech-mics li + li { border-top: 1px solid var(--line-soft); }
+.speech-mics li.gone .speech-mic-name { color: var(--ink-muted); }
+.speech-mic-n { width: 16px; color: var(--ink-muted); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+.speech-mic-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.speech-mic-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.speech-mic-btn:disabled { opacity: 0.3; }
+.speech-mic-btn-space { width: 20px; flex: none; }
+.speech-mics li:first-child { border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
+.speech-mics li:last-child { border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
+.speech-mics li:only-child { border-radius: var(--radius-lg); }
+.speech-mics.sorting li { cursor: grabbing; }
+.speech-mics li.dragging { z-index: 1; transition: none; border-radius: var(--radius-lg); box-shadow: var(--shadow-card); outline: 1px solid var(--line-soft); }
+.speech-mic-grip { display: inline-grid; place-items: center; width: 22px; height: 26px; color: var(--ink-muted); cursor: grab; }
+.speech-mic-btn svg { width: 14px; height: 14px; }
+.speech-mic-btn.down svg { transform: rotate(180deg); }
+.speech-mic-allow { padding: 0 14px 12px; }
+.speech-dict-add { display: flex; gap: 8px; padding: 8px 14px 12px; }
+.speech-dict-add .set-input { flex: 1; width: auto; }
+.speech-words { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 14px 14px; }
+.speech-word { display: inline-flex; align-items: center; gap: 2px; padding: 2px 4px 2px 10px; border-radius: 999px; background: var(--surface-hover); font-size: var(--fs-sm); }
+.speech-word-x svg { width: 12px; height: 12px; }
+/* The clean-up's model belongs to the switch above it: no line between, closer together. */
+.speech-page .speech-sub-row > .mrow:first-child { border-top: 0; padding-top: 0; min-height: 0; }
+/* Dropdowns sit at the row's right edge: their list opens to the left, so a list wider than its button never pushes
+   the page sideways. */
+.speech-page .set-row .select-list { left: auto; right: 0; transform-origin: top right; }
+/* Languages: the add picker in the row, the picked ones as chips below it. */
+.speech-page .speech-langs .speech-words { padding-top: 0; }
+/* Test: the result under its row, no line between them. */
+.speech-page .speech-test-out { padding: 0 14px 12px; display: grid; gap: 4px; }
+.speech-page .speech-test-out p { margin: 0; }
+.speech-page .speech-test-text { font-size: var(--fs-md); color: var(--ink); white-space: pre-wrap; }
+.speech-page .speech-test-raw, .speech-page .speech-test-meta { font-size: var(--fs-sm); color: var(--ink-muted); }
+.speech-page .speech-test-error { color: var(--danger); font-size: var(--fs-sm); }
+.speech-page .speech-test-rec { display: flex; align-items: center; gap: 8px; width: min(300px, 55vw); }
+.speech-page .speech-test-rec .voice-wave { height: 22px; }
+.speech-page .speech-test-clock { font-size: var(--fs-sm); font-variant-numeric: tabular-nums; color: var(--ink-muted); min-width: 26px; }
+
+/* Cloud speech key: the state and the button on the row, the dialog that checks a key before it is saved. */
+.speech-key-state { display: inline-flex; align-items: center; gap: 8px; }
+.speech-key-dialog { width: min(440px, calc(100vw - 32px)); }
+.speech-key-form { display: flex; flex-direction: column; gap: 12px; }
+.speech-key-dialog .speech-key-input { width: 100%; box-sizing: border-box; }
+.speech-key-dialog .dialog-bar { gap: 8px; }

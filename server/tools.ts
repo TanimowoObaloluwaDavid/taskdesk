@@ -21,13 +21,14 @@ import { z } from 'zod';
 import { type Ctx, LOCAL_CTX } from './ctx.ts';
 import { isMultiplayer, getPerson } from './people.ts';
 import { asPerson, getSettings, userName } from './settings.ts';
+import { timeLabel } from './cronzone.ts';
 import { isServer, sudoBlocked } from './mode.ts';
 import { Router } from './routes/router.ts';
 import { type AskEv, answerFirst, commandNotShown, replacedUnseen, sudoCardError } from './asks.ts';
 import { type ChatEvent, type Command, type Link, type NextStep, type Option, type Task, type Todo, addEvent, addPreview, broadcast, getEvents, getTask, listTasks, patchEvent, updateTask } from './store.ts';
 import { isEmoji, reactTarget, toggleReaction } from '../web/reactions.ts';
 import { approvedOption, parseApproval, renewOption } from './approval.ts';
-import { askBeforeAnswer, closableAsks, closeAsk, openAsks, orchestrate, placeMedia, send } from './runner.ts';
+import { askBeforeAnswer, closableAsks, questionOnlyDone, closeAsk, openAsks, orchestrate, placeMedia, send } from './runner.ts';
 import { jobConnectors } from './schedgate.ts';
 import { addJob, checkCron } from './addjob.ts';
 import { workText } from './worklist.ts';
@@ -92,7 +93,7 @@ export const resolveSelfPath = (apiPath: string, taskId: string) =>
 export { isOneDateCron } from './addjob.ts';
 
 /** How an agent writes the time of a "remind" step or option (remindAtOf in web/when.ts). */
-const AT_HELP = `Relative to the click ("+2h", "+30m", "+3d", "+1w"), an ISO 8601 time with offset ("2026-11-24T09:00:00+01:00"), or words in the server's time zone (${Intl.DateTimeFormat().resolvedOptions().timeZone}) such as "tomorrow 9:00", "mon 9am", "fri 14:00".`;
+const AT_HELP = `Relative to the click ("+2h", "+30m", "+3d", "+1w"), an ISO 8601 time with offset ("2026-11-24T09:00:00+01:00"), or words such as "tomorrow 9:00", "mon 9am", "fri 14:00", which mean that wall-clock time where the person is (their app's time zone; the server's, ${Intl.DateTimeFormat().resolvedOptions().timeZone}, only when the app sends none).`;
 const mediaSchema = z
   .array(z.string())
   .optional()
@@ -162,6 +163,7 @@ async function api(): Promise<Router> {
     import('./routes/mesh.ts'),
     import('./routes/reports.ts'),
     import('./routes/memory.ts'),
+    import('./routes/speech.ts'),
     import('./routes/care.ts'),
     import('./routes/location.ts'),
     import('./routes/computerimport.ts'),
@@ -272,8 +274,8 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
       'ask_user',
       `Stop and ask ${n} for something only they can give (a decision, an approval on their device, 2FA, a payment, an action, a key or login you cannot get yourself). Before you ask for a key, token or value, check saved logins (login_list: sign in with login_fill and make it), the key store (\`taskdesk secret list --all\`), connectors, memory and files. Shows a card in the Taskdesk app; it replaces your earlier open card${computer ? `, except one whose command waits for ${n}'s ${cw} (that one stays and runs when the ${cw} is back)` : ''}. End your turn right after this call.`,
       {
-        question: z.string().describe('The question, short, standing on its own. Markdown allowed. Text to copy: its own line or list item as `inline code` (a Copy button shows next to it).'),
-        context: z.string().optional().describe(`The summary ${n} reads first, standing on its own without the chat: what you did and found that matters here, the answer to each open question of theirs, and what is still open. Short paragraphs or a short list. Markdown allowed. A command ${n} must run goes into \`commands\`, not only here.`),
+        question: z.string().describe('The question, short, standing on its own. Markdown allowed. Text to copy (a code, ID, key name): its own line or list item as `inline code`, never only inside a sentence (a Copy button shows next to it).'),
+        context: z.string().optional().describe(`The summary ${n} reads first, standing on its own without the chat: what you did and found that matters here, the answer to each open question of theirs, and what is still open. Short paragraphs or a short list. Markdown allowed. A command ${n} must run goes into \`commands\`, not only here. Text to copy (a code, ID, key name): its own line as \`inline code\`, never only inside a sentence (a Copy button shows next to it). When ${n} must act (open a link, enter or check a code, click on a page): each step here, with the link (a normal clickable link) and the code (a copy line) on their own lines, never only in the chat.`),
         options: z
           .array(
             z.object({
@@ -440,7 +442,7 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
       'report_done',
       `Report that the task is finished and verified ("Done means finished" in your Taskdesk instructions; its card has Archive on it). End your turn right after this call. When new problems, follow-ups or obvious next steps came up, list them in next_steps: ${n} then acts on them with one click instead of only archiving. Anything left that only ${n} can do goes into open_todos (not only into the summary): they stay on ${n}'s to-do list, also after the task is archived. In a workflow task (one with a schedule) a report without next_steps and open_todos goes straight back to Workflows and does not show under Needs you: give it next steps or to-dos only when ${n} really has something to decide or do.`,
       {
-        summary: z.string().describe('The summary the person reads first, standing on its own without the chat: what is now true, what you verified and how, the answer to each open question of theirs, what is not done. Markdown.'),
+        summary: z.string().describe('The summary the person reads first, standing on its own without the chat: what is now true, what you verified and how, the answer to each open question of theirs, what is not done. Markdown. Text to copy (a code, ID, key name): its own line as `inline code`, never only inside a sentence (a Copy button shows next to it).'),
         links: z.array(linkSchema).optional().describe(`PR, pages, deploys to look at. ${PREVIEW_LINKS(n)}`),
         media: mediaSchema,
         next_steps: z
@@ -509,6 +511,11 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
         }
         const bad = (args.next_steps ?? []).length - steps.length;
         if (bad) return text(`A next step of kind "new" needs a prompt that stands on its own, one of kind "remind" an \`at\` in the future (${AT_HELP}). Call report_done again.`, true);
+        // A question only on a done task (#1181): the chat answer is the reply and the done card from before shows
+        // again under it; a new done card would say the answer a second time.
+        const held = questionOnlyDone(taskId, args.summary);
+        if (held === 'no-answer') return text(`${n} only asked a question (question only): answer it in plain chat text first, in full. The done card from before stays; no new card. Then end your turn.`, true);
+        if (held === 'keep') return text(`Not shown: ${n} only asked a question (question only), and the done card from before shows again under your answer. Your chat answer is the whole reply; do not repeat it. End your turn now.`);
         // Done means shipped: no done card (it has Archive) while a PR it names is still open.
         const prs = prRefs([args.summary, ...(args.links ?? []).map((l) => l.url)]);
         if (prs.length) {
@@ -549,9 +556,9 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
     ),
     def(
       'schedule',
-      `Make this task a recurring workflow: Taskdesk starts a turn on the cron schedule (local time), also after this turn and after restarts. Use this, never CronCreate or /loop. Calling it again with the same cron replaces that job (it keeps its state file). Keep runs cheap: by default each run is a fresh short session (fresh: true) with only the connectors you name in \`connectors\`; a job that runs more than once an hour needs a \`gate\`, so that checks with nothing new cost no agent turn.`,
+      `Make this task a recurring workflow: Taskdesk starts a turn on the cron schedule (on the wall clock of ${n}'s time zone, as their app reports it; the server's only when it does not), also after this turn and after restarts. Use this, never CronCreate or /loop. Calling it again with the same cron replaces that job (it keeps its state file). Keep runs cheap: by default each run is a fresh short session (fresh: true) with only the connectors you name in \`connectors\`; a job that runs more than once an hour needs a \`gate\`, so that checks with nothing new cost no agent turn.`,
       {
-        cron: z.string().describe('5-field cron, local time, e.g. "7,27,47 * * * *" or "0 9 * * 1-5". Not more often than every 5 minutes. More than once an hour only with a gate.'),
+        cron: z.string().describe(`5-field cron in ${n}'s time zone ("0 9 * * 1-5" is 9:00 where they are), e.g. "7,27,47 * * * *" or "0 9 * * 1-5". Not more often than every 5 minutes. More than once an hour only with a gate.`),
         prompt: z.string().describe('The full instruction for each run. It must stand on its own. Do not put times or changing values in it: the same text every run lets the prompt cache work.'),
         gate: z.string().optional().describe('Shell command that runs as you before each run (60 s at most). Exit 1, or a line TASKDESK_SKIP in its output: no run and nothing is shown. Exit 0: the run starts and gets its output (run_input). Other exits: the run starts with a note. Required when the job runs more than once an hour; make it pass only when there is really something new (e.g. compare with the last id it saw).'),
         fresh: z.boolean().optional().describe('Default true: each run starts a new short session with only the prompt and a small state file (not this chat); its cards and done report still land in this task. false only when a run really needs this chat.'),
@@ -567,8 +574,8 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
         if (!c.ok && c.why === 'one-date') return text('Not scheduled: this cron fires on one date only, so it is a one-off timer, not a recurring run. A workflow keeps only recurring runs: set it as a reminder instead (task_action remind with `until` and a `text` that stands on its own); in a workflow task Taskdesk puts it into a task of its own that starts when it is due.', true);
         if (!c.ok) return text(`Not scheduled: this cron runs more than once an hour (every ${Math.round((c.gap ?? 0) / 60_000)} min at times). Add a \`gate\` (a shell command that passes only when there is something new), or run it at most once an hour.`, true);
         const fresh = args.fresh !== false;
-        const { next, connectors, task: t } = addJob(taskId, { cron: args.cron, prompt: args.prompt, gate, fresh, connectors: fresh ? (jobConnectors(args.connectors) ?? []) : null, model: args.model, title: args.title, about: args.about });
-        return text(`Scheduled. Next run: ${new Date(next).toISOString()}.${fresh ? ` Fresh runs with ${connectors?.length ? `the connectors ${connectors.join(', ')}` : 'no connectors'} (plus Taskdesk's tools).` : ''} ${t?.bot ? ' The Bot waits in the Bots list between runs.' : ' The task waits in the Scheduled list between runs.'}`);
+        const { next, connectors, task: t, tz } = addJob(taskId, { cron: args.cron, prompt: args.prompt, gate, fresh, connectors: fresh ? (jobConnectors(args.connectors) ?? []) : null, model: args.model, title: args.title, about: args.about });
+        return text(`Scheduled. Next run: ${new Date(next).toISOString()}${tz ? ` (${timeLabel(next, tz)} in ${tz})` : ' (the server\'s time zone: the person\'s is not known yet)'}.${fresh ? ` Fresh runs with ${connectors?.length ? `the connectors ${connectors.join(', ')}` : 'no connectors'} (plus Taskdesk's tools).` : ''} ${t?.bot ? ' The Bot waits in the Bots list between runs.' : ' The task waits in the Scheduled list between runs.'}`);
       },
     ),
     def(
@@ -781,7 +788,10 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
         // Kept on the task (also the person's own other tasks), so a closed preview opens again from the details panel.
         const target = getTask(args.taskId ?? taskId);
         const file = args.action === 'open_artifact' ? fileTarget(args.url, args.path) : undefined;
+        // The file's absolute path, kept with the preview: a tap on that path in the phone's chat opens it (#1413).
+        let filePath: string | undefined;
         if (file) {
+          filePath = sourcePath(file, getTask(taskId)?.cwd);
           // A file of the agent's: Taskdesk serves it (preview.ts), at an address of its own origin.
           try {
             args.url = await filePreviewUrl(taskId, file);
@@ -792,7 +802,7 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
         }
         // Taskdesk's own Settings (`#/settings/<section>`) opens beside the chat: no preview to keep, no page card.
         const ownSettings = args.action === 'open_artifact' && !!args.url?.startsWith('#/settings');
-        if (args.action === 'open_artifact' && args.url && !ownSettings && target && (!multi || target.owner === owner)) updateTask(target.id, { previews: addPreview(target.previews, args.url, args.label ?? '') });
+        if (args.action === 'open_artifact' && args.url && !ownSettings && target && (!multi || target.owner === owner)) updateTask(target.id, { previews: addPreview(target.previews, args.url, args.label ?? '', Date.now(), filePath) });
         // A page card in the chat (C3, like Claude's): which page the agent opened and where, with Open. Older apps
         // show it as an activity row with the same text.
         if ((args.action === 'open_artifact' || args.action === 'open_browser') && args.url && !ownSettings && target && (!multi || target.owner === owner)) pageRow(target.id, args.url, args.label ?? '', args.action === 'open_browser' ? 'browser' : 'preview');
@@ -836,6 +846,18 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
 }
 
 /** The chat's page row for a page the agent opened; the same page again right after it adds nothing. */
+/** An open_artifact file as an absolute path: `file://` taken off (and decoded), a relative path from the task's folder. */
+export function sourcePath(file: string, cwd?: string): string {
+  let p = file;
+  if (p.startsWith('file://')) {
+    p = p.slice('file://'.length).replace(/^localhost(?=\/)/, '');
+    try {
+      p = decodeURIComponent(p);
+    } catch {}
+  }
+  return path.isAbsolute(p) || !cwd ? p : path.resolve(cwd, p);
+}
+
 export function pageRow(taskId: string, url: string, label: string, where: 'preview' | 'browser') {
   let host = url;
   try {

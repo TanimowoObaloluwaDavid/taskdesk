@@ -8,7 +8,6 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -106,9 +105,8 @@ private fun cameraUri(ctx: Context): Uri {
     return FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
 }
 
-fun displayName(ctx: Context, uri: Uri): String = runCatching {
-    ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-}.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
+/** A picked or shared file's name (FileNames.kt: the provider's display name, never a gallery's bare id). */
+fun displayName(ctx: Context, uri: Uri): String = dev.taskdesk.mobile.FileNames.of(ctx, uri)
 
 /** The picked files, each with a remove button. */
 @Composable

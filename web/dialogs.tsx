@@ -11,7 +11,7 @@ import { AUTO_PICK, modelName, refreshModels, setCachedUse, useModels } from './
 import { here, isServerMode, linkTarget } from './mode.ts';
 import { amAdmin, isMultiplayer } from './team.ts';
 import type { ReactNode } from 'react';
-import { at, DAY, nextWeekday, suggestWhen } from './when.ts';
+import { at, DAY, nextWeekday, suggestWhen, tomorrowAt } from './when.ts';
 import { CloseButton, Surface, keyAway } from './surface.tsx';
 import { has, helpRowShown, serverCaps, type Caps } from './caps.ts';
 import { NO_PROVIDER, VENDORS, byVendor, providerLimit, providerWins, vendorOf, vendorOrder, type Win } from './vendors.ts';
@@ -117,6 +117,7 @@ export function Help({ onClose, server = false, caps: given, whatsapp = false }:
     ['@  (in reply)', 'Reference a folder: pick it, ↵ puts @path/ into the text'],
     ['⌃⌥R', 'Voice message: ↵ sends, esc deletes'],
     ['⌃⌥T', 'Transcribe a failed voice message again'],
+    ['⌃⌥X', 'Cancel the transcription of a voice message'],
     ['#Cards', ''],
     ['1 – 9', 'Pick an option, next step or command'],
     ['⇧1 – ⇧9, then ⇧↵', 'Tick several, then send them'],
@@ -290,7 +291,7 @@ export function Bar({ label, w }: { label: string; w: UsageWindow | null }) {
   const used = Math.max(0, Math.min(100, Math.round(w.pct)));
   return (
     // The same as the iPhone: the bar fills with what is used, the number says the same, red from 90 %.
-    <div className={`ubar ${used >= 90 ? 'full' : ''}`}>
+    <div className={`ubar ${used >= 90 ? 'full' : ''}`} title={w.resetsAt ? `${label}: ${resetText(w.resetsAt)}` : undefined}>
       <div className="ubar-top">
         <span>
           {label} <b>{tr('{n}% used', { n: used })}</b>
@@ -1101,8 +1102,8 @@ function presets(nowMs: number): { label: string; at: number }[] {
   return [
     { label: 'In 1 hour', at: nowMs + 3600_000 }, // i18n-ignore: tr() at render
     { label: 'In 3 hours', at: nowMs + 3 * 3600_000 }, // i18n-ignore: tr() at render
-    late ? { label: 'Tomorrow evening', at: evening.getTime() + DAY } : { label: 'This evening', at: evening.getTime() }, // i18n-ignore: tr() at render
-    { label: 'Tomorrow morning', at: at(new Date(nowMs + DAY), 9).getTime() }, // i18n-ignore: tr() at render
+    late ? { label: 'Tomorrow evening', at: tomorrowAt(now, 18).getTime() } : { label: 'This evening', at: evening.getTime() }, // i18n-ignore: tr() at render
+    { label: 'Tomorrow morning', at: tomorrowAt(now, 9).getTime() }, // i18n-ignore: tr() at render
     { label: 'Monday morning', at: at(nextWeekday(now, 1), 9).getTime() }, // i18n-ignore: tr() at render
     { label: 'In one week', at: nowMs + 7 * DAY }, // i18n-ignore: tr() at render
   ];

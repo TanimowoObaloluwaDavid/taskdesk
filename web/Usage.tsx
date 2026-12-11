@@ -24,6 +24,10 @@ const ago = (at: number) => {
   const h = (Date.now() - at) / 3_600_000;
   return h < 1 ? t("less than an hour ago") : h < 48 ? t("{n} h ago", { n: Math.round(h) }) : t("{n} days ago", { n: Math.round(h / 24) });
 };
+const staleDate = (s: UsageSummary) => {
+  const at = s.fees.map((f) => s.plans[f.vendor ?? "claude"]).filter((p) => p?.stale && p.fetched).map((p) => p.fetched!);
+  return at.length ? Math.min(...at) : null;
+};
 const priceNote = (s: UsageSummary) => (s.prices.fetched ? t("Prices from OpenRouter's model list, updated {ago} (every 12 h).", { ago: ago(s.prices.fetched) }) : t("Built-in Claude prices: the price list was not fetched yet."));
 
 function Bars({ rows, color, tip }: { rows: UsageShare[]; color?: (id: string) => string | undefined; tip?: (r: UsageShare) => string }) {
@@ -106,9 +110,11 @@ function Subscriptions({ s, onChange }: { s: UsageSummary; onChange: () => void 
   const total = s.fees.reduce((x, f) => x + (f.monthly ?? 0), 0);
   const used = [...new Set(s.fees.map((f) => f.vendor ?? "claude"))];
   const broken = used.filter((v) => s.plans[v]?.error);
+  const stale = used.filter((v) => s.plans[v]?.stale && s.plans[v].fetched);
   const unknown = s.fees.some((f) => (f.vendor ?? "claude") === "claude" && !f.plan && !s.plans.claude?.error);
   const notes = [
     ...broken.map((v) => tr("Plan prices can't be read from {source} right now ({error}). {vendor} subscriptions don't count until an update fixes it.", { source: s.plans[v].source, error: s.plans[v].error ?? "", vendor: VENDOR_NAME[v] })),
+    ...stale.map((v) => tr("Prices from {date}, the pricing page could not be read ({source}). {vendor} subscriptions count at the last known prices.", { date: new Date(s.plans[v].fetched!).toLocaleDateString(uiLocale()), source: s.plans[v].source, vendor: VENDOR_NAME[v] })),
     unknown
       ? s.feesEditable
         ? tr("Anthropic doesn't tell Taskdesk the plan of some Claude accounts. Pick it for each, so the page knows what you pay.")
@@ -271,7 +277,7 @@ export function UsagePage({ onOpenTask }: { onOpenTask?: (id: string) => void })
             </Card>
             <Card size="sm" data-tip={`${tr("Money really spent in these {n} days: the subscriptions (Claude accounts, and the ChatGPT and Google AI plans behind Codex and Antigravity: each plan's list price, spread over the days; discounts not included) {subs} + calls paid per use (OpenRouter, an API key, a custom endpoint) {perUse}. Local models are free.", { n: s.days, subs: money(s.total.subscriptions), perUse: money(s.total.perUse) })} ${priceNote(s)}`}>
               <b>{money(s.total.paid)}</b>
-              <span className="muted">{tr("actually paid")}{s.fees.some((f) => s.plans[f.vendor ?? "claude"]?.error) ? ` · ${tr("plan prices unavailable")}` : s.fees.some((f) => !f.plan) ? ` · ${tr("some plans not set")}` : ""}</span>
+              <span className="muted">{tr("actually paid")}{s.fees.some((f) => s.plans[f.vendor ?? "claude"]?.error) ? ` · ${tr("plan prices unavailable")}` : staleDate(s) ? ` · ${tr("plan prices from {date}", { date: new Date(staleDate(s)!).toLocaleDateString(uiLocale()) })}` : s.fees.some((f) => !f.plan) ? ` · ${tr("some plans not set")}` : ""}</span>
             </Card>
             {month && (
               <Card size="sm">

@@ -8,12 +8,13 @@
 // From ⌘K › Welcome tour: optional computer permissions, then the three cards and tips. (No shortcut practice.)
 import { Button } from "./ui/parts.tsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, type InstallStatus, type OnboardingState, type SetupInfo } from './api.ts';
+import { api, type InstallItem, type InstallStatus, type OnboardingState, type SetupInfo } from './api.ts';
 import { I } from './icons.tsx';
 import { isMultiplayer } from './team.ts';
 import { ConnectModel, TOUR_MODEL_NEXT } from './TourModel.tsx';
 import { InstallList } from './TourInstall.tsx';
 import { AllowMac, canAllowMac } from './AllowMac.tsx';
+import { accessShown } from './tourcua.ts';
 import { forgetScreen, keepScreen, resumeScreen } from './tourresume.ts';
 import { ImportComputer, type ImportControls } from './ImportComputer.tsx';
 import { tourButton } from './importcomputer.ts';
@@ -32,6 +33,8 @@ type Screen = 'where' | 'hello' | 'install' | 'model' | 'github' | 'import' | 'c
 // the model, and computer use where the Mac app can show its permissions (Mac, Electron): first the question whether
 // agents may use apps on this computer ('computer', yes recommended); only a yes shows the permissions ('access').
 const MAC: Screen[] = canAllowMac() ? ['computer', 'access'] : [];
+/** The tour's install step: Cua Driver comes only with the yes to computer use, never before it. */
+const TOUR_INSTALL: InstallItem['id'][] = ['claude', 'gh', 'clt'];
 const FIRST_RUN: Screen[] = ['hello', 'install', 'model', ...MAC];
 /** On a server (server/onboarding.ts SERVER_STEPS): no install step (its admin installs what it needs); the model,
  *  GitHub, what the person's computer has to bring along (connectors, keys, memory, rules; this app's own screen),
@@ -46,6 +49,9 @@ const COMPUTER: { on: boolean; key: string; title: string; about: string; rec?: 
   // i18n-ignore (English keys, translated where they show)
   { on: false, key: '2', title: 'Not now', about: 'Agents use their own browser and tools. You can turn it on any time in Settings › Features.' },
 ];
+/** The yes where this computer's service cannot set Cua Driver up (the desktop app on a server): no permissions screen follows. */
+// i18n-ignore (English key, translated where it shows)
+const COMPUTER_YES_LATER = 'Agents can also finish work in desktop apps, not only on websites. They click and type in the background with Cua Driver, so you keep your mouse and keyboard. The setup chat installs it on this computer with you and turns on what it needs.';
 /** The three short cards after a server's setup (and in ⌘K › Welcome tour). The last one also says Nightly care is on. */
 const INTRO: { title: string; text: string; icon: 'plus' | 'tray' | 'phone' }[] = [
   // i18n-ignore (English keys, translated where they show)
@@ -156,6 +162,11 @@ export function Onboarding({
   // The answer of the 'computer' screen (null: not picked yet; Enter takes the preselected yes). No: no permissions screen.
   const [cu, setCu] = useState<boolean | null>(null);
   const server = setup?.mode === 'server';
+  // Whether this computer's service can set Cua Driver up ('none': the desktop app on a server, whose service is not a
+  // Mac). Without it the permissions screen is left out (accessShown in tourcua.ts): it could only say Cua Driver is
+  // not here. From the mode, not GET /api/mac-permissions: Cua Driver is not run before the yes (its status check
+  // makes macOS attribute app access to Taskdesk, and that notice came in the middle of the tour).
+  const cuaHere = server ? ('none' as const) : null;
   // Server-wide setup (/etc/taskdesk/env) is the admin's; an older server without caps: as before.
   const admin = setup?.caps?.admin !== false;
 
@@ -208,10 +219,10 @@ export function Onboarding({
   // On to the next screen (the permissions screen is left out after a no to computer use).
   const go = useCallback(() => {
     const i = SCREENS.indexOf(screen);
-    const to = SCREENS[i + 1] === 'access' && cu === false ? i + 2 : i + 1;
+    const to = SCREENS[i + 1] === 'access' && !accessShown(cu, cuaHere) ? i + 2 : i + 1;
     if (to > SCREENS.length - 1) return end();
     setScreen(SCREENS[to]);
-  }, [SCREENS, screen, end, cu]);
+  }, [SCREENS, screen, end, cu, cuaHere]);
   const next = useCallback(() => {
     if (screen === 'hello') {
       const name = (who ?? nameGuess(setup?.name)).trim();
@@ -239,15 +250,22 @@ export function Onboarding({
       setCu(on);
       // "Not now" is this screen's skip: the server turns computer use off and declines its checklist item, the same as here.
       record('computer', on ? 'done' : 'skip', on ? 'on' : undefined);
-      void api.saveSettings({ features: { computerUse: on } }).catch(() => {});
+      const i = SCREENS.indexOf(screen);
+      const leaveOut = SCREENS[i + 1] === 'access' && !accessShown(on, cuaHere);
+      // A yes with the permissions screen next only answers the question: nothing is installed or turned on yet. That
+      // screen's Install, Allow or Next turns computer use on (the server's 'access' step); its Skip leaves it off and the
+      // checklist item Later, so no Cua Driver, no daemon and no macOS prompt (#1373). A no, or a yes without that screen
+      // (the desktop app on a server), is saved at once.
+      if (!on || SCREENS[i + 1] !== 'access' || leaveOut) void api.saveSettings({ features: { computerUse: on } }).catch(() => {});
       // The setup checklist follows: a no declines its computer-use item, so its agent does not ask again.
       void api.setupItem('cua', on ? 'unskip' : 'decline').catch(() => {});
-      const i = SCREENS.indexOf(screen);
-      const to = !on && SCREENS[i + 1] === 'access' ? i + 2 : i + 1;
+      // A yes without Cua Driver here (the desktop app on a server): the permissions step is skipped, not left open.
+      if (on && leaveOut) record('access', 'skip');
+      const to = leaveOut ? i + 2 : i + 1;
       if (to > SCREENS.length - 1) return end();
       setScreen(SCREENS[to]);
     },
-    [SCREENS, screen, end, record],
+    [SCREENS, screen, end, record, cuaHere],
   );
 
   // First start: the server's tour. It knows this app's screens, the tour starts on its first open step, and every 3 s
@@ -315,10 +333,10 @@ export function Onboarding({
   const back = useCallback(() => {
     setScreen((s) => {
       const i = SCREENS.indexOf(s);
-      const to = SCREENS[i - 1] === 'access' && cu === false ? i - 2 : i - 1;
+      const to = SCREENS[i - 1] === 'access' && !accessShown(cu, cuaHere) ? i - 2 : i - 1;
       return SCREENS[Math.max(0, to)];
     });
-  }, [SCREENS, cu]);
+  }, [SCREENS, cu, cuaHere]);
   const importBtn = tourButton({ ticked: importCtl?.ticked ?? 0, busy: importCtl?.busy ?? false, results: importCtl?.results ?? null });
   const importPrimary = useCallback(() => {
     if (importBtn.action === 'import') importCtl?.run();
@@ -343,7 +361,10 @@ export function Onboarding({
       if (screen === 'where') return;
       // The GitHub sign-in's terminal has the keys while it is open.
       if (screen === 'github' && ghKeys) return;
-      if (screen === 'hello' && !isTyping(e) && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      // The name field has the focus on this screen, so 1 and 2 (the keys the cards show) also pick while it does: a
+      // first name has no digits, and before, the key only typed into the name and nothing could be picked by key.
+      const inName = e.target instanceof HTMLInputElement && !!e.target.closest('.tour-field');
+      if (screen === 'hello' && (inName || !isTyping(e)) && !e.metaKey && !e.ctrlKey && !e.altKey) {
         const u = USES.find((x) => x.key === e.key);
         if (u) {
           e.preventDefault();
@@ -412,7 +433,8 @@ export function Onboarding({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [screen, ready, connecting, installReady, next, back, finish, end, cu, pickComputer, skip, importPrimary, ghKeys, ghLogin, card, server, setUses]);
 
-  const first = (setup?.name || '').split(/\s+/)[0];
+  // Never a placeholder such as a new server's "Admin" (#1282): only a name that reads like the person's.
+  const first = nameGuess(setup?.name);
   const mascotLine = sayFor(screen, { installReady, ready, first, afterWhere: askWhere });
 
   return (
@@ -469,7 +491,8 @@ export function Onboarding({
                 ? tr('Next you connect the model your agents think with.')
                 : tr('Agents need a few free tools on this computer. Taskdesk installs them for you, one after the other. You can watch here; nothing else on this computer changes.')}
             </p>
-            <InstallList onStatus={setInst} enterStarts />
+            {/* Cua Driver is not here: only the yes to computer use installs it (pickComputer, the permissions screen). */}
+            <InstallList only={TOUR_INSTALL} onStatus={setInst} enterStarts />
             {installReady ? (
               <Footer onNext={next} onBack={back} />
             ) : (
@@ -494,7 +517,7 @@ export function Onboarding({
             <div className="tour-uses stack" role="radiogroup" aria-label={tr('Let agents use apps on this computer?')}>
               {COMPUTER.map((c) => (
                 <TourChoice key={c.key} on={(cu ?? true) === c.on} k={c.key} title={tr(c.title)} badge={c.rec && <span className="tm-rec">{tr('Recommended')}</span>} onPick={() => pickComputer(c.on)}>
-                  {tr(c.about)}
+                  {tr(c.on && !accessShown(true, cuaHere) ? COMPUTER_YES_LATER : c.about)}
                 </TourChoice>
               ))}
             </div>
@@ -511,7 +534,7 @@ export function Onboarding({
               {tr('macOS asks for two permissions for Cua Driver, the helper agents use for apps. Press Allow: a window walks you through both, and the tick turns on by itself.')}
             </p>
             <AllowMac only="computer" />
-            <Footer onNext={next} onBack={back} onSkip={skip} skipTip={tr('Skip: allow it later in System Settings (S)')} />
+            <Footer onNext={next} onBack={back} onSkip={skip} skipTip={tr('Skip: not now. Turn it on later in Settings › Features (S)')} />
           </section>
         )}
 

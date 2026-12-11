@@ -17,6 +17,8 @@
   .text.hint { color: #a8a29b; }
   .mode { flex: none; font-size: 11px; color: #a8a29b; border: 1px solid rgba(255,255,255,.18); border-radius: 6px; padding: 0 5px; }
   .pill.err .bars i { background: #e5484d; }
+  /* An error is a sentence to read (no microphone, blocked): it wraps instead of losing its start. */
+  .pill.err .text { white-space: normal; direction: ltr; }
   .pill.done .bars i { background: #30a46c; }
   .pill.polish .bars i { animation: pulse 0.9s ease-in-out infinite; }
   .pill.polish .bars i:nth-child(odd) { animation-delay: .3s; }
@@ -81,6 +83,16 @@ let micRun = 0;
 // A silent default input (a USB receiver whose transmitter is off, a muted headset) must not mean silence:
 // after SILENT_MS without any sound the next input is tried, and the one that hears stays.
 let goodDevice = null;
+let goodLabel = null;
+// View › Dictation › Microphone: 'auto' (the built-in one instead of a Bluetooth headset, the default), 'system'
+// (the system's default input) or the name of one input.
+let mic = 'auto';
+// The inputs' names go to the menu: now and whenever one comes or goes.
+async function reportDevices() {
+  try { dict.devices(micpick.inputLabels(await navigator.mediaDevices.enumerateDevices())); } catch {}
+}
+navigator.mediaDevices.addEventListener('devicechange', reportDevices);
+reportDevices();
 const SILENT_MS = 1200;
 let heard = 0;
 async function nextDevice(tried) {
@@ -93,8 +105,22 @@ async function startMic(deviceId, tried = []) {
   let myStream, myCtx;
   const stale = () => run !== micRun;
   try {
-    myStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true, ...(deviceId ? { deviceId: { exact: deviceId } } : goodDevice ? { deviceId: { ideal: goodDevice } } : {}) } });
-    const usedId = myStream.getAudioTracks()[0]?.getSettings().deviceId;
+    // The input picked by name in the menu; else the first connected one of Settings › Voice › Microphone; else not
+    // the AirPods (or another Bluetooth headset) when the computer has a wired microphone: see micpick.cjs. "System
+    // Default" in the menu: always the system's input.
+    if (!deviceId && mic !== 'system') {
+      const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+      if (stale()) return;
+      dict.devices(micpick.inputLabels(devices));
+      const first = micOrder.length ? micpick.firstMic(micOrder, devices) : null;
+      const pick = micpick.chosenDevice(devices, mic !== 'auto' && mic) || (first ? { deviceId: first } : null) || micpick.preferredDevice(devices);
+      if (pick) deviceId = pick.deviceId;
+    }
+    const remembered = goodDevice && !(mic !== 'system' && micpick.wireless(goodLabel)) ? { deviceId: { ideal: goodDevice } } : {};
+    myStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true, ...(deviceId ? { deviceId: { exact: deviceId } } : remembered) } });
+    const track = myStream.getAudioTracks()[0];
+    const usedId = track?.getSettings().deviceId;
+    const usedLabel = track?.label || '';
     if (stale()) return myStream.getTracks().forEach((t) => t.stop());
     myCtx = new AudioContext({ sampleRate: RATE });
     await myCtx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' })));
@@ -110,7 +136,7 @@ async function startMic(deviceId, tried = []) {
         return;
       }
       heard = Math.max(heard, e.data.peak);
-      if (heard > 0.002 && usedId) goodDevice = usedId;
+      if (heard > 0.002 && usedId) { goodDevice = usedId; goodLabel = { label: usedLabel }; }
       dict.audio(e.data.pcm, e.data.peak);
       meter(e.data.peak);
     };
@@ -125,7 +151,8 @@ async function startMic(deviceId, tried = []) {
   } catch (err) {
     myStream && myStream.getTracks().forEach((t) => t.stop());
     myCtx && myCtx.state !== 'closed' && myCtx.close();
-    if (!stale()) dict.micError(err && err.message || err);
+    // The error's name (NotFoundError, NotAllowedError, …): the app says it in plain words (dictation.cjs micText).
+    if (!stale()) dict.micError(err && (err.name || err.message) || err);
   }
 }
 
@@ -136,7 +163,11 @@ function closeMic(m = { stream, ctx, src, node }) {
   if (m.ctx === ctx) ctx = stream = node = src = null;
 }
 
-dict.on('dict:start', ({ mode }) => {
+// Settings › Voice › Microphone: the person's order on this computer (labels; micpick.firstMic).
+let micOrder = [];
+dict.on('dict:start', ({ mode, mic: m, mics }) => {
+  mic = typeof m === 'string' && m ? m : 'auto';
+  micOrder = Array.isArray(mics) ? mics : [];
   pill.className = 'pill on';
   modeEl.hidden = mode !== 'free';
   if (!running) {
@@ -165,7 +196,7 @@ dict.on('dict:state', ({ state, message }) => {
   if (state === 'learned') { pill.className = 'pill on done'; setText('Dictation key: ' + message, false); }
   if (state === 'learn-failed') { pill.className = 'pill on err'; setText('That key sends nothing to the Mac. Pick Right Option in View › Dictation.', true); }
   if (['learned', 'learn-failed'].includes(state)) return;
-  if (['empty', 'cancelled', 'done', 'error'].includes(state)) setTimeout(() => { if (!running) pill.className = pill.className.replace(' on', ''); }, state === 'error' ? 2200 : 600);
+  if (['empty', 'cancelled', 'done', 'error'].includes(state)) setTimeout(() => { if (!running) pill.className = pill.className.replace(' on', ''); }, state === 'error' ? 4000 : 600);
 });
 </script>
 </body>

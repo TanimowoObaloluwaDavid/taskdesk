@@ -1,5 +1,7 @@
 // Voice messages on the web and in the Mac app: record in the page, send at once, Taskdesk transcribes afterwards
 // (server/voice.ts). The recording becomes a 16 kHz mono 16-bit WAV, the format the speech to text takes.
+import { firstMic, loadOrder } from './mics.ts';
+import { clientOs } from './device.ts';
 
 export type Recording = { wav: Blob; seconds: number; heard: boolean };
 
@@ -64,7 +66,10 @@ export class Recorder {
   }
 
   async start(): Promise<void> {
-    this.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    // Settings › Voice › Microphone: the first connected microphone of this device's order (web/mics.ts).
+    const order = loadOrder();
+    const chosen = order.length ? firstMic(order, await navigator.mediaDevices.enumerateDevices().catch(() => [])).deviceId : null;
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true, ...(chosen ? { deviceId: { ideal: chosen } } : {}) } });
     this.ctx = new AudioContext();
     const src = this.ctx.createMediaStreamSource(this.stream);
     // ScriptProcessor: deprecated but everywhere, and no worklet file to serve.
@@ -136,3 +141,53 @@ export function retryableVoice<E extends { id: string; kind: string; voice?: { i
   }
   return undefined;
 }
+
+/** The voice message the chat's Cancel (⌃⌥X) means: the newest one still transcribing (#1238). Events are oldest
+ *  first; one still uploading (no id yet) has nothing to stop on the service. */
+export function cancelableVoice<E extends { id: string; kind: string; voice?: { id: string; state: string } }>(events: readonly E[]): E | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const v = events[i].kind === 'user' ? events[i].voice : undefined;
+    if (v && v.id !== 'local' && v.state === 'pending') return events[i];
+  }
+  return undefined;
+}
+
+/** A voice bubble's line and its button, on the web, the iPhone and Android alike (voicebubble.cases.json): Cancel while
+ *  it transcribes, Transcribe again once it failed, was cancelled or heard nothing (#1238, #1254). A message still on its
+ *  way (no id yet, `local`) is not on the service: nothing to stop or transcribe again. */
+export type VoiceBubbleNote = 'transcribing' | 'empty' | 'cancelled' | 'stopped' | 'failed' | 'text';
+export function voiceBubble(v: { id: string; state: string; error?: string }): { note: VoiceBubbleNote; action: 'cancel' | 'retry' | null } {
+  const note: VoiceBubbleNote = v.state === 'pending' ? 'transcribing' : v.state === 'empty' ? 'empty' : v.state === 'failed' ? (v.error === 'Cancelled' ? 'cancelled' : v.error === 'Stopped' ? 'stopped' : 'failed') : 'text';
+  const onService = !!v.id && v.id !== 'local';
+  const action = !onService ? null : note === 'transcribing' ? 'cancel' : note === 'text' ? null : 'retry';
+  return { note, action };
+}
+
+/** What went wrong when the microphone did not start, from the browser's error name (getUserMedia). The desktop app's
+ *  dictation bar sorts it the same way (micProblem in electron/micpick.cjs). */
+export type MicProblem = 'none' | 'blocked' | 'busy' | 'other';
+export function micProblem(err: unknown): MicProblem {
+  const name = String((err as { name?: unknown } | null)?.name ?? '');
+  if (['NotFoundError', 'DevicesNotFoundError', 'OverconstrainedError'].includes(name)) return 'none';
+  if (['NotAllowedError', 'PermissionDeniedError', 'SecurityError'].includes(name)) return 'blocked';
+  if (['NotReadableError', 'TrackStartError', 'AbortError'].includes(name)) return 'busy';
+  return 'other';
+}
+
+/** The sentence a person reads when the microphone did not start: never the browser's own text ("Requested device not
+ *  found"), but what to do. `os` is this device's (web/device.ts clientOs), `app` true in the desktop app, where a block
+ *  comes from the system's privacy settings, not the browser's site settings. */
+export function micErrorText(err: unknown, t: (s: string) => string, os: string, app: boolean): string {
+  const p = micProblem(err);
+  if (p === 'none') return t('No microphone found. Connect one and try again.');
+  if (p === 'busy') return t('The microphone is in use or not working. Close other apps that use it and try again.');
+  if (p === 'other') return t('The microphone did not start. Check that it is connected and try again.');
+  if (!app) return t("The microphone is blocked. Allow it for this page in your browser's site settings.");
+  if (os === 'windows') return t('The microphone is blocked. Turn it on in Windows Settings › Privacy & security › Microphone.');
+  if (os === 'mac') return t('The microphone is blocked. Allow Taskdesk in System Settings › Privacy & Security › Microphone.');
+  return t("The microphone is blocked. Check your system's privacy and sound settings.");
+}
+
+/** micErrorText for this device. */
+export const micErrorHere = (err: unknown, t: (s: string) => string) =>
+  micErrorText(err, t, clientOs(), typeof navigator !== 'undefined' && navigator.userAgent.includes('Electron'));

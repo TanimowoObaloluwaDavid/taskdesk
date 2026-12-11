@@ -230,7 +230,13 @@ class Api(private val pairing: Pairing) {
     suspend fun version(): VersionInfo = json.decodeFromString(VersionInfo.serializer(), send("/api/version"))
     suspend fun serverUpdate(): ServerUpdate = json.decodeFromString(ServerUpdate.serializer(), send("/api/server-update"))
     /** One track: does this app's build (versionCode) belong on the server's channel (server/track.ts)? */
-    suspend fun track(build: Long): TrackReport = json.decodeFromString(TrackReport.serializer(), send("/api/track?platform=android&build=$build"))
+    suspend fun track(build: Long, version: String? = null): TrackReport {
+        // The server's Versions list (Settings › General on the web, server/devices.ts): this phone's version and model.
+        val enc = { s: String -> java.net.URLEncoder.encode(s, "UTF-8") }
+        val model = listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL).filter { !it.isNullOrBlank() }.distinct().joinToString(" ").ifBlank { "Android phone" }
+        val more = (if (version.isNullOrBlank()) "" else "&version=${enc(version)}") + "&device=${enc("android-" + model.lowercase())}&name=${enc(model)}"
+        return json.decodeFromString(TrackReport.serializer(), send("/api/track?platform=android&build=$build$more"))
+    }
     /** Update now (`now`), or an admin's channel or automatic updates. */
     suspend fun askServerUpdate(body: Map<String, Any?>): ServerUpdate = json.decodeFromString(ServerUpdate.serializer(), send("/api/server-update", "POST", body))
 

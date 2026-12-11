@@ -10,7 +10,7 @@ import { ModelPicker, optionsOf } from './ModelPicker.tsx';
 import { triggerDetail, validTraits, type Traits } from './modeloptions.ts';
 import { stickyTraits } from './modelpicker.ts';
 import { I } from './icons.tsx';
-import { useVoice, VoiceBar, VoiceMic, isVoiceKey } from './Voice.tsx';
+import { useVoice, VoiceBar, VoiceError, VoiceMic, isVoiceKey } from './Voice.tsx';
 import type { Recording } from './voice.ts';
 import { folderName, tildify } from './md.tsx';
 import { PlacePicker, placeName, usePlaces } from './Places.tsx';
@@ -353,7 +353,7 @@ export function NewSession({ onCancel, onStart, error: startError, developer = t
     const pickedTraits = shownModel && !isAutoPick(shownModel) ? validTraits(optionsOf(models, providers, shownModel), traits ?? stickyTraits(shownModel)) : {};
     if (Object.keys(pickedTraits).length) Object.assign(modelFields, { traits: pickedTraits });
     const about = firstLine.length > 120 ? `${firstLine.slice(0, 117)}…` : firstLine;
-    const body = incognito ? { cwd: '', ...modelFields, incognito: true, id } : { cwd, ...modelFields, place: placeId, id, ...(cron ? { repeat: { cron, about } } : {}) };
+    const body = incognito ? { cwd: '', ...modelFields, incognito: true, id } : { cwd, ...modelFields, place: placeId, id, ...(cron ? { repeat: { cron, about }, tz: Intl.DateTimeFormat().resolvedOptions().timeZone } : {}) };
     setRepeat(REPEAT_OFF);
     files.clear();
     if (!incognito) {
@@ -573,6 +573,7 @@ export function NewSession({ onCancel, onStart, error: startError, developer = t
               />
               {/* The typed text and the files stay in view while recording: they go with the voice message. */}
               {voice.recording && <VoiceBar voice={voice} />}
+              <VoiceError voice={voice} />
               <div className="composer-bar">
                 <span className="bar-left">
                   <button type="button" className="icon-btn sm" onClick={files.pick} data-tip={tr('Attach files (or drop or paste them)')} aria-label={tr('Attach files')}>

@@ -119,6 +119,34 @@ func Start(ctx context.Context, cfg Config) (*Node, error) {
 	return n, nil
 }
 
+// Logout takes the node kept in cfg.StateDir off the network: it tells the coordination server that its key is no
+// longer good (Headscale expires the node) and forgets the key in the folder. A new join (another person, or the same
+// one again) must never start on an old node's keys: tsnet ignores a join key while it has a key of its own, and
+// Headscale then ends up with two nodes of the same machine key, the new one never online (#1112). Nothing to do when
+// the folder holds no node. Best effort for the caller: an error means the server may still list the old node.
+func Logout(ctx context.Context, cfg Config) error {
+	if cfg.ControlURL == "" || cfg.StateDir == "" {
+		return errors.New("meshclient: ControlURL and StateDir are required")
+	}
+	if u, err := url.Parse(cfg.ControlURL); err != nil || (u.Scheme != "https" && !loopbackHTTP(u)) {
+		return fmt.Errorf("meshclient: the control URL must be https: %q", cfg.ControlURL)
+	}
+	logf := cfg.Logf
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	ts := &tsnet.Server{Dir: cfg.StateDir, Hostname: cfg.Hostname, ControlURL: cfg.ControlURL, Logf: logf, UserLogf: logf}
+	defer ts.Close()
+	lc, err := ts.LocalClient() // starts the node on its saved keys, without a join key
+	if err != nil {
+		return fmt.Errorf("meshclient: starting the old node: %w", err)
+	}
+	if err := lc.Logout(ctx); err != nil {
+		return fmt.Errorf("meshclient: logging the old node out: %w", err)
+	}
+	return nil
+}
+
 // serve runs the local proxy and keeps it on the same address: a phone may take a sleeping app's sockets (iOS does),
 // and the listener then fails while the node itself still runs. It listens again on the same port, so the app's
 // address and secret stay good and its next request goes through, instead of the whole node starting again (seconds).

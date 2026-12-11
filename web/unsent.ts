@@ -1,0 +1,64 @@
+// A message I send shows in the chat at once (optimistic.ts `send`) and goes to the service in the background. These
+// rules settle it with what the service has, also across a restart of the service or a reconnect of the app: a send
+// whose answer was lost while the service got the message shows as sent; a send that really did not get through shows
+// "Not sent" with Retry. Pure, tested in unsent.test.ts.
+import type { ChatEvent } from "./api.ts";
+
+/** `sending`: the call runs. `sent`: the service answered OK, its copy of the event is not here yet. `failed`: the call
+ *  did not get through (network, timeout, the service restarting): the bubble shows Retry. */
+export type SendState = "sending" | "sent" | "failed";
+
+export type PendingMsg = {
+  ev: Extract<ChatEvent, { kind: "user" }>;
+  /** the task's event ids when it was sent: the service's copy is a new one */
+  seen: Set<string>;
+  state: SendState;
+  /** when the state last changed */
+  at: number;
+};
+
+/** A sent message the service answered for but whose event did not come stays at most this long (a full load of the
+ *  chat settles it sooner). */
+export const SENT_KEEP_MS = 15_000;
+/** A full load of the chat that finished this long after the service's OK is the truth: the event is in it, or the
+ *  service shows it under another text (a note, files). */
+export const SYNC_GRACE_MS = 2_000;
+/** The longest the reply call may run before it counts as not sent (api.ts `reply`): the service answers at once. */
+export const SEND_TIMEOUT_MS = 30_000;
+
+const same = (a: string, b: string) => a.trim() === b.trim();
+
+/** The service's copy of a local message: a new event (not there when it was sent) from the person with the same text. */
+export function isEcho(e: ChatEvent, l: Pick<PendingMsg, "ev" | "seen">): boolean {
+  if (l.seen.has(e.id) || e.kind !== "user") return false;
+  // A voice message: the first new voice event (its text changes once the transcript is ready).
+  if (l.ev.voice) return !!e.voice;
+  if (e.by !== "person") return false;
+  const t = l.ev.text.trim();
+  return same(e.text, t) || e.text.startsWith(`${t}\n\nAttached files`) || e.text.startsWith(`${t}\n\nElements picked in the preview`);
+}
+
+/**
+ * The call failed in a way that says nothing about the message itself: the network, a timeout, the service restarting
+ * (a proxy's 502/503/504). Such a message may still be sent again (Retry). Anything else is the service's refusal
+ * ("Empty reply", a command not allowed): sending it again would fail the same way.
+ */
+export function isLost(e: unknown): boolean {
+  if (!(e instanceof Error)) return false;
+  if (e.name === "TypeError" || e.name === "AbortError" || e.name === "TimeoutError" || e.name === "NetworkError") return true;
+  return /^HTTP (0|502|503|504)$/.test(e.message);
+}
+
+/**
+ * The local messages that still show, given the service's events of the task. `synced`: when the last full load of
+ * the chat finished (null: none since). An echoed message goes (any state: a send that failed on the way back reached
+ * the service); a `sent` one goes after a full load that came later than its OK, or after SENT_KEEP_MS while online.
+ */
+export function settle(msgs: PendingMsg[], evs: ChatEvent[], now: number, synced: number | null, online: boolean): PendingMsg[] {
+  return msgs.filter((m) => {
+    if (evs.some((e) => isEcho(e, m))) return false;
+    if (m.state !== "sent") return true;
+    if (synced !== null && synced - m.at >= SYNC_GRACE_MS) return false;
+    return !(online && now - m.at > SENT_KEEP_MS);
+  });
+}

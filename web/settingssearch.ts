@@ -39,6 +39,7 @@ const SECTION_WORDS: Partial<Record<SettingsId, string>> = {
   connectors: "connectors integrations mcp tools folder apps services",
   folders: "connectors per folder project mcp",
   passwords: "passwords vaults 1password bitwarden keepass logins credentials cards",
+  github: "github git gh sign in repositories repos app",
   mac: "computer mac laptop desktop pc pair run commands",
   phone: "iphone android mobile phone app pair qr",
   chats: "personal assistant chat apps messengers whatsapp telegram slack discord email channel",
@@ -60,6 +61,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { section: "general", label: "Also while the server runs tasks here", words: "keep awake sleep server sessions commands lid", only: ["mac"] }, // i18n-ignore
   { section: "general", label: "Also while an agent uses this computer", words: "keep awake sleep computer use cua lock lease chrome", only: ["mac"] }, // i18n-ignore
   { section: "general", label: "Version", words: "update upgrade new version reload", find: "Version" }, // i18n-ignore
+  { section: "general", label: "Versions", words: "version channel stable beta edge devices phone iphone android desktop app server build which version" }, // i18n-ignore
   { section: "features", label: "Features", words: "modules side products on off" }, // i18n-ignore
   { section: "features", label: "Developer", group: "Features", words: "developer coding code git folders branches terminal changes places models compact programmer" }, // i18n-ignore
   { section: "features", label: "Inbox", group: "Features", words: "mail triage chats drafts" }, // i18n-ignore
@@ -87,11 +89,19 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { section: "behavior", label: "Open the next task after Archive or a reminder", words: "auto next inbox flow" }, // i18n-ignore
   { section: "behavior", label: "Shortcut hints", words: "key hints tips keyboard" }, // i18n-ignore
   { section: "behavior", label: "Voice input", words: "mic microphone dictation speech voice messages transcribe fn" }, // i18n-ignore
-  { section: "behavior", label: "Speech to text on this server", words: "dictation whisper voice mic transcribe install local", only: ["server"] }, // i18n-ignore
-  { section: "behavior", label: "Local speech to text", group: "Speech to text on this server", words: "whisper dictation mic voice speech", only: ["server"] }, // i18n-ignore
-  { section: "behavior", label: "Install on this server", group: "Speech to text on this server", words: "whisper dictation install root sudo TASKDESK_DICTATION mic", only: ["server"] }, // i18n-ignore
   { section: "behavior", label: "Location sharing", words: "location gps where am i place position phone city map travel privacy" }, // i18n-ignore
   { section: "behavior", label: "Last shared", group: "Location sharing", words: "location position place age" }, // i18n-ignore
+  { section: "voice", label: "Voice", words: "speech to text transcription dictation whisper parakeet model mic" }, // i18n-ignore
+  { section: "voice", label: "Transcribe with", words: "engine local model apple speech openai openrouter xai grok elevenlabs custom whisper server cloud off download parakeet canary api key add change check" }, // i18n-ignore
+  { section: "voice", label: "Silence filtering", words: "vad voice activity silero noise hallucination" }, // i18n-ignore
+  { section: "voice", label: "Remove filler words", words: "um uh äh filler" }, // i18n-ignore
+  { section: "voice", label: "Clean up transcripts", words: "cleanup clean-up polish punctuation ai sonnet haiku model" }, // i18n-ignore
+  { section: "voice", label: "Clean-up model", words: "cleanup clean-up model sonnet haiku openrouter recommended" }, // i18n-ignore
+  { section: "voice", label: "Microphone", words: "mic microphone input headset airpods usb order", find: "Voice input uses the first" }, // i18n-ignore
+  { section: "voice", label: "Apple Speech", words: "apple speech mac on device local siri dictation", find: "Transcribe with" }, // i18n-ignore
+  { section: "voice", label: "Test it", words: "test try record transcription check speech microphone" }, // i18n-ignore
+  { section: "voice", label: "Languages", words: "language languages english german deutsch spoken dictation detect multilingual" }, // i18n-ignore
+  { section: "voice", label: "Your dictionary", words: "dictionary custom words names vocabulary spelling" }, // i18n-ignore
   { section: "behavior", label: "Show Bots", words: "bots agents hide" }, // i18n-ignore
   { section: "behavior", label: "Task names in the app's language", words: "task title name language english german deutsch rename" }, // i18n-ignore
   { section: "behavior", label: "Compact at", words: "context window compaction 400k 1m tokens compact summary" }, // i18n-ignore
@@ -161,6 +171,14 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { section: "logins", label: "Other keys", group: "Connectors", words: "secrets env keys key store scripts deploys", only: ["mp"] }, // i18n-ignore
   { section: "folders", label: "Per folder", words: "connectors per folder project", only: ["mp"] }, // i18n-ignore
   { section: "connectors", label: "Per folder", group: "Connectors per folder", words: "connectors per folder project", only: ["single"] }, // i18n-ignore
+  // GitHub (the sign-in and its GitHub App)
+  { section: "github", label: "Signed in", words: "github sign in login gh git account" }, // i18n-ignore
+  { section: "github", label: "GitHub App", words: "github app taskdesk agents installation" }, // i18n-ignore
+  { section: "github", label: "Repositories", words: "github repos pick install access" }, // i18n-ignore
+  { section: "github", label: "Use your own GitHub App", words: "own github app self host self-hosted client id slug device flow" }, // i18n-ignore
+  { section: "github", label: "App slug", group: "Use your own GitHub App", words: "github app slug name" }, // i18n-ignore
+  { section: "github", label: "Client ID", group: "Use your own GitHub App", words: "github app client id iv23 oauth" }, // i18n-ignore
+  { section: "github", label: "Back to Taskdesk Agents", group: "Use your own GitHub App", words: "default reset github app" }, // i18n-ignore
   // Passwords (server)
   { section: "passwords", label: "Your devices", group: "Passwords", words: "devices phone computer mac key link linked set up this computer approve", find: "Your devices", only: ["server"] }, // i18n-ignore
   { section: "passwords", label: "This computer", group: "Your devices", words: "computer mac set up passwords vaults key secure enclave device", only: ["server"] }, // i18n-ignore

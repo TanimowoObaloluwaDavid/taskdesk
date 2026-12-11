@@ -2,7 +2,7 @@ import { CopySignInLink } from './CopySignInLink.tsx';
 import { useEffect, useRef, useState } from 'react';
 import { wsUrl } from './api.ts';
 import { TerminalPane, type TermSpec } from './Terminal.tsx';
-import { tourSignIn, type BrowserProvider } from './tourSignIn.ts';
+import { pasteCodeDelayMs, tourSignIn, type BrowserProvider } from './tourSignIn.ts';
 import { useT } from './i18n.ts';
 import { Button } from './ui.tsx';
 import { buttonClass } from './ui/classes.ts';
@@ -23,11 +23,24 @@ export function TourSignIn({ provider, spec, tab, terminal, openAutomatically = 
   const [disconnected, setDisconnected] = useState(false);
   const [code, setCode] = useState('');
   const [submitted, setSubmitted] = useState(false);
+  const [showPasteCode, setShowPasteCode] = useState(false);
+  // The printed link is Claude's manual sign-in (its page ends with a code to paste): once Taskdesk or the person
+  // opened it, the code field is needed right away. Only the CLI's own browser tab finishes by itself.
+  const [manual, setManual] = useState(false);
   const preferTerminal = useRef(terminal);
   preferTerminal.current = terminal;
+  const onConnectedRef = useRef(onConnected);
+  onConnectedRef.current = onConnected;
   const socket = useRef<WebSocket | null>(null);
 
   useEffect(() => {
+    setLink(null);
+    setExit(null);
+    setDisconnected(false);
+    setCode('');
+    setSubmitted(false);
+    setShowPasteCode(false);
+    setManual(false);
     if (!spec.id) return;
     let output = '';
     let opened = false;
@@ -51,6 +64,7 @@ export function TourSignIn({ provider, spec, tab, terminal, openAutomatically = 
           }
           if (openAutomatically && !opened && !preferTerminal.current && (tab || navigator.userAgent.includes('Electron'))) {
             opened = true;
+            setManual(true);
             if (tab && !tab.closed) tab.location.href = signin.url;
             else if (!tab) window.open(signin.url, '_blank', 'noopener');
           }
@@ -59,7 +73,7 @@ export function TourSignIn({ provider, spec, tab, terminal, openAutomatically = 
       if (msg.type === 'exit') {
         finished = true;
         setExit(msg.code);
-        if (msg.code === 0) onConnected();
+        if (msg.code === 0) onConnectedRef.current();
         if (!opened) tab?.close();
       }
     };
@@ -68,13 +82,30 @@ export function TourSignIn({ provider, spec, tab, terminal, openAutomatically = 
       if (!opened) tab?.close();
     };
     return () => {
+      // No stop here: after a detected sign-in the login command may still be saving the account (kit `account add`).
+      // A cancel goes through `cancel` (reset); a login nobody watches ends after the terminal's idle time.
       ws.onclose = null;
       ws.close();
       socket.current = null;
       cancel.current = null;
       if (!opened) tab?.close();
     };
-  }, [provider, spec.id, tab, openAutomatically, cancel, onConnected]);
+  }, [provider, spec.id, tab, openAutomatically, cancel]);
+
+  useEffect(() => {
+    const delay = pasteCodeDelayMs(provider, !!link?.pasteCode, manual);
+    if (delay === null) {
+      setShowPasteCode(false);
+      return;
+    }
+    if (delay === 0) {
+      setShowPasteCode(true);
+      return;
+    }
+    setShowPasteCode(false);
+    const t = setTimeout(() => setShowPasteCode(true), delay);
+    return () => clearTimeout(t);
+  }, [provider, spec.id, link?.pasteCode, manual]);
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -97,17 +128,17 @@ export function TourSignIn({ provider, spec, tab, terminal, openAutomatically = 
       ) : link ? (
         <>
           <div className="tm-actions">
-            <a className={buttonClass("primary")} href={link.url} target="_blank" rel="noreferrer" data-here="">{tr('Open sign-in page')}</a>
+            <a className={buttonClass("primary")} href={link.url} target="_blank" rel="noreferrer" data-here="" onClick={() => setManual(true)}>{tr('Open sign-in page')}</a>
             <CopySignInLink key={link.url} url={link.url} />
             {link.code && <CopySignInLink key={link.code} code={link.code} />}
           </div>
           <p className="tm-note">{link.code ? tr('Enter this one-time code on the sign-in page.') : tr('Finish signing in in your browser. Taskdesk checks the connection automatically.')}</p>
-          {link.pasteCode && (
+          {showPasteCode && (
             <details className="tm-alternatives">
               <summary>{tr('Use a sign-in code instead')}</summary>
               <form className="tm-row" onSubmit={submit}>
                 <input aria-label={tr('Authorization code')} placeholder={tr('Code from the sign-in page')} autoComplete="off" spellCheck={false} type="password" value={code} onChange={(e) => setCode(e.target.value)} />
-                <Button disabled={!code.trim()}>{submitted ? tr('Send again') : tr('Confirm code')}</Button>
+                <Button type="submit" disabled={!code.trim()}>{submitted ? tr('Send again') : tr('Confirm code')}</Button>
               </form>
             </details>
           )}

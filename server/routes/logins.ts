@@ -1,8 +1,11 @@
 // Logins (multiplayer): the person's connector logins and stored keys, from any device (server/logins.ts).
 //   GET  /api/logins            the page: connectors, keys (names only), what is broken
 //   GET  /api/logins/summary    { broken } for a badge (the last state; read once if there is none)
-//   POST /api/logins/login      { name, app? } → { url }: the provider's sign-in; app: it ends in the iPhone app (a Google
-//                               account: Taskdesk's own page /oauth/google/<name>, googlesignin.ts)
+//   POST /api/logins/login      { name, app?, redirect? } → { url }: the provider's sign-in; app: it ends in the iPhone app (a
+//                               Google account: Taskdesk's own page /oauth/google/<name>, googlesignin.ts); redirect: the
+//                               desktop app's loopback listener (http://127.0.0.1:<port>/oauth/cb), used only when the
+//                               server has no public name (then the answer has loopback: true)
+//   POST /api/logins/finish     { name, url } → { ok, error? }: the desktop app hands over what its listener got
 //   POST /api/logins/check      { connector } | { service, name } → the check, and the page again
 //   POST /api/logins/secret     { service, name, value } → stores it (value on the kit's stdin), checks it
 // Single-user Taskdesk has no per-person kit: { available: false }.
@@ -12,11 +15,11 @@ import type { Router } from './router.ts';
 import { json, readBody, route } from './router.ts';
 import type { Ctx } from '../ctx.ts';
 import { getPerson, isMultiplayer, type Person } from '../people.ts';
-import { KitError, checkConnector, checkSecretItem, loginStart, setSecretItem } from '../kit.ts';
-import { gatewayRedirect } from '../oauthcallback.ts';
+import { KitError, checkConnector, checkSecretItem, loginFinish, loginStart, setSecretItem } from '../kit.ts';
+import { gatewayRedirect, loopbackCallback, takeSignin } from '../oauthcallback.ts';
 import { lastLogins, markAppLogin, refreshLogins } from '../logins.ts';
 import { forgetPersonServers } from '../mcp.ts';
-import { publicHost } from './connectors.ts';
+import { NO_SIGNIN_HOST, publicHost, signinRedirect } from './connectors.ts';
 import { googleTicket } from '../googlesignin.ts';
 
 function me(ctx: Ctx): Person | null {
@@ -45,27 +48,39 @@ export function register(router: Router) {
       if (what === 'redirect' && method === 'GET') {
         const host = publicHost(req);
         const redirect = host ? gatewayRedirect(host, p.id, url.searchParams.get('name') ?? '') : null;
-        if (!redirect) return json(res, 400, { error: host ? 'No such connector name.' : 'This server has no public name for the sign-in to come back to (TASKDESK_PUBLIC_HOSTS).' });
+        if (!redirect) return json(res, 400, { error: host ? 'No such connector name.' : NO_SIGNIN_HOST });
         return json(res, 200, { redirect });
       }
       if (what === 'login' && method === 'POST') {
         const body = await readBody(req);
         const name = String(body.name ?? '');
-        const host = publicHost(req);
-        if (!host) return json(res, 400, { error: 'This server has no public name for the sign-in to come back to (TASKDESK_PUBLIC_HOSTS).' });
         // A Google account the kit keeps (googlesignin.ts): the server signs in itself in the person's browser; the
         // sign-in's own redirect (localhost) is out of reach for a phone.
         const row = (lastLogins(p.id) ?? (await refreshLogins(p, { notify: false }))).connectors.find((c) => c.name === name);
         if (row?.group === 'account' && row.canLogin && row.email) {
+          const host = publicHost(req);
+          if (!host) return json(res, 400, { error: NO_SIGNIN_HOST });
           const t = googleTicket(p.id, name, row.email);
           if (body.app === true) markAppLogin(p.id, name);
           return json(res, 200, { url: `https://${host}/oauth/google/${encodeURIComponent(name)}?t=${t}`, ...(body.app === true ? { callbackScheme: 'taskdesk' } : {}) });
         }
-        const redirect = gatewayRedirect(host, p.id, name);
-        if (!redirect) return json(res, 400, { error: 'No such connector.' });
-        const r = await loginStart(p, name, redirect);
+        const to = signinRedirect(req, p.id, name, body.redirect);
+        if ('error' in to) return json(res, 400, to);
+        const r = await loginStart(p, name, to.redirect);
         if (body.app === true) markAppLogin(p.id, name);
-        return json(res, 200, { ...r, ...(body.app === true ? { callbackScheme: 'taskdesk' } : {}) });
+        return json(res, 200, { ...r, ...(to.loopback ? { loopback: true } : {}), ...(body.app === true ? { callbackScheme: 'taskdesk' } : {}) });
+      }
+      // The desktop app's loopback listener got the provider's answer: only for a sign-in started for this person and
+      // connector (takeSignin, single use, 15 min); the kit then checks the state and its PKCE verifier again.
+      if (what === 'finish' && method === 'POST') {
+        const body = await readBody(req);
+        const name = String(body.name ?? '');
+        const cb = loopbackCallback(String(body.url ?? ''));
+        if (!cb || !takeSignin(cb, p.id, name)) return json(res, 403, { error: 'This sign-in is not yours or has expired. Start it again in Taskdesk.' });
+        const r = await loginFinish(p, name, cb);
+        forgetPersonServers(p.id);
+        void refreshLogins(p, { notify: false }).catch(() => {});
+        return json(res, 200, { ok: r.ok, ...(r.error ? { error: r.error } : {}) });
       }
       if (what === 'check' && method === 'POST') {
         const body = await readBody(req);

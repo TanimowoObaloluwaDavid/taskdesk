@@ -153,3 +153,51 @@ test('portPlan: never another port (and so no restart of the app) while the app 
   assert.equal(m.portPlan({ free: false, quitting: true }), 'none');
   assert.equal(m.portPlan({ free: true, quitting: true }), 'none');
 });
+
+test('a join comes up in a fresh folder; only a join that worked replaces the old node\'s folder (#1112)', () => {
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'td-mesh-'));
+  const state = m.stateDir(userData, 'https://mesh.example.com');
+  assert.equal(m.joinDir(state), `${state}.join`);
+  // The admin's node of before.
+  fs.mkdirSync(state, { recursive: true });
+  fs.writeFileSync(path.join(state, 'tailscaled.state'), 'admin');
+  assert.equal(m.hasNode(state), true);
+  // A cut-off join of before is thrown away: the new node starts on no keys at all.
+  fs.mkdirSync(m.joinDir(state), { recursive: true });
+  fs.writeFileSync(path.join(m.joinDir(state), 'tailscaled.state'), 'half');
+  const fresh = m.freshJoinDir(state);
+  assert.equal(fresh, m.joinDir(state));
+  assert.deepEqual(fs.readdirSync(fresh), []);
+  assert.equal(m.hasNode(fresh), false);
+  // A join that failed: the old node is untouched (the app goes back to it).
+  assert.equal(fs.readFileSync(path.join(state, 'tailscaled.state'), 'utf8'), 'admin');
+  // A join that worked: its folder is the server's folder now, the old keys are gone.
+  fs.writeFileSync(path.join(fresh, 'tailscaled.state'), 'second person');
+  m.replaceState(state);
+  assert.equal(fs.readFileSync(path.join(state, 'tailscaled.state'), 'utf8'), 'second person');
+  assert.equal(fs.existsSync(m.joinDir(state)), false);
+  // The first join of this server: no old folder to replace.
+  const other = m.stateDir(userData, 'https://other.example.com');
+  m.freshJoinDir(other);
+  assert.equal(m.hasNode(other), false);
+  m.replaceState(other);
+  assert.equal(fs.existsSync(other), true);
+  fs.rmSync(userData, { recursive: true, force: true });
+});
+
+test('logout: the old node leaves the network, best effort (#1112)', async () => {
+  assert.deepEqual(m.logoutArgs({ control: 'https://c', state: '/s', hostname: 'pc' }), ['--control', 'https://c', '--state', '/s', '--hostname', 'pc', '--logout']);
+  const ok = fakeSpawn((c) => c.emit('exit', 0));
+  assert.deepEqual(await m.logout({ bin: '/x', control: 'https://c', state: '/s', hostname: 'pc', spawnImpl: ok.spawnImpl }), { ok: true, why: '' });
+  assert.ok(ok.calls[0].args.includes('--logout'));
+  const bad = fakeSpawn((c) => {
+    c.stderr.write('meshclient: logging the old node out: connection refused\n');
+    setImmediate(() => c.emit('exit', 1));
+  });
+  const r = await m.logout({ bin: '/x', control: 'https://c', state: '/s', spawnImpl: bad.spawnImpl });
+  assert.equal(r.ok, false);
+  assert.match(r.why, /connection refused/);
+  const slow = fakeSpawn(() => {});
+  assert.deepEqual(await m.logout({ bin: '/x', control: 'https://c', state: '/s', timeoutMs: 20, spawnImpl: slow.spawnImpl }), { ok: false, why: 'timed out' });
+  assert.equal((await m.logout({ bin: null, control: 'https://c', state: '/s' })).ok, false);
+});

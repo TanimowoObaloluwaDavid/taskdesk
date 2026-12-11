@@ -67,8 +67,10 @@ const TEXT: Record<InstallId, { title: string; about: string }> = {
   },
 };
 
-/** Items only the person's own click installs. */
-export const OPTIONAL: ReadonlySet<InstallId> = new Set(['clt']);
+/** Items only the person's own click installs: Apple's Command Line Tools (its own Install), and Cua Driver only after
+ *  the yes to computer use (the tour's computer screen and the permissions screen name it). Installing Cua Driver
+ *  before that yes made macOS ask about an app the person had not agreed to. */
+export const OPTIONAL: ReadonlySet<InstallId> = new Set(['cua', 'clt']);
 
 /** The items of this computer, in install order. Cua Driver and Apple's Command Line Tools only on macOS (Cua is a
  *  Mac app here, Windows has its own; the tools' /usr/bin stubs exist only on macOS). */

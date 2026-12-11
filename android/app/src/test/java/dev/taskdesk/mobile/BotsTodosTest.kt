@@ -74,6 +74,26 @@ class BotsTodosTest {
         assertEquals("x".repeat(77) + "…", NewTaskRules.title("x".repeat(100)))
     }
 
+    /** #1106: the chat of a new task reads before its create reached the server; that 404 is no error line. */
+    @Test fun newTaskNotYetThere() {
+        val started = mapOf("a1b2c3d4" to 1_000L)
+        assertTrue(NewTaskRules.notYet(404, "a1b2c3d4", started, 1_500L))
+        assertTrue(NewTaskRules.notYet(404, "a1b2c3d4", started, 1_000L + NewTaskRules.STARTING_GRACE_MS - 1))
+        // Long after the start, another code, another task or no task: a real error.
+        assertFalse(NewTaskRules.notYet(404, "a1b2c3d4", started, 1_000L + NewTaskRules.STARTING_GRACE_MS))
+        assertFalse(NewTaskRules.notYet(500, "a1b2c3d4", started, 1_500L))
+        assertFalse(NewTaskRules.notYet(404, "ffffffff", started, 1_500L))
+        assertFalse(NewTaskRules.notYet(404, null, started, 1_500L))
+    }
+
+    /** #1106: an error line a read left goes with the next read that works; an action's error stays. */
+    @Test fun errorLineAfterGoodRead() {
+        assertNull(NewTaskRules.afterGoodRead("No such task", "No such task"))
+        assertEquals("Only the owner can do this.", NewTaskRules.afterGoodRead("Only the owner can do this.", null))
+        assertEquals("Not sent", NewTaskRules.afterGoodRead("Not sent", "No such task"))
+        assertNull(NewTaskRules.afterGoodRead(null, null))
+    }
+
     @Test fun doneTodos() {
         val own = listOf(
             OwnTodo(id = "a", text = "Open", at = 1.0),

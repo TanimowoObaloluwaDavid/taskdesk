@@ -4,7 +4,6 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import android.net.Uri
-import android.provider.OpenableColumns
 import dev.taskdesk.mobile.api.AccountUsage
 import dev.taskdesk.mobile.api.Api
 import dev.taskdesk.mobile.api.ApiException
@@ -88,8 +87,12 @@ class Store(app: Application) : AndroidViewModel(app) {
     /** A connector's sign-in page sent the browser back (taskdesk://logins): the Connectors page shows how it went. */
     val loginReturn = MutableStateFlow<LoginReturn?>(null)
     val providers = MutableStateFlow<List<ProviderUsage>>(emptyList())
-    /** What another app shared to Taskdesk (the share sheet): it starts a new task with it. */
+    /** What New task opens with: a share sent to New task ("Share to…"), or a new task that did not start. */
     val shared = MutableStateFlow<Shared?>(null)
+    /** What another app shared to Taskdesk (the share sheet), while "Share to…" (ui/SharePickerScreen.kt) asks where it goes. */
+    val sharePick = MutableStateFlow<Shared?>(null)
+    /** A share sent into one of my tasks: that task's chat puts it into its reply box (ChatScreen `sharedIn`). */
+    val sharedInto = MutableStateFlow<Pair<String, Shared>?>(null)
     /** Settings › Behavior: open the next task in Needs you after Archive or a reminder (this device, off by default). */
     val autoNext = MutableStateFlow(prefs.getBoolean("autoNext", false))
     /** Settings › Bug reports: the sent reports and whether Taskdesk offers reports on errors. */
@@ -239,7 +242,9 @@ class Store(app: Application) : AndroidViewModel(app) {
 
     fun open(id: String?) {
         openTask.value = id
-        id?.let { i -> tasks.value.firstOrNull { it.id == i }?.let { markSeen(it, false) } }
+        // A task this phone is still starting is not on the server yet: its "seen" would be a 404 (#1106); it is
+        // marked by the next list load after its create answered (refreshNow, Unread.seeOpen).
+        id?.takeIf { it !in starting }?.let { i -> tasks.value.firstOrNull { it.id == i }?.let { markSeen(it, false) } }
         if (id != null && headsUp.value?.id == id) headsUp.value = null
         events.value = id?.let { cache.events(it) }.orEmpty()
         refresh()
@@ -294,7 +299,16 @@ class Store(app: Application) : AndroidViewModel(app) {
             }
             loaded.value = true
             val list = tasks.value
-            openTask.value?.takeIf { it !in starting || list.any { t -> t.id == it } }?.let { id -> val ev = api.events(id); VoiceOutbox.settle(id, ev); if (openTask.value == id) { events.value = ev; cache.saveEvents(id, ev) } }
+            // The open chat's news is seen: mark it read with every load, not only when it opened (#1106).
+            openTask.value?.let { id -> list.firstOrNull { it.id == id }?.takeIf { Unread.seeOpen(it, viewer.person ?: "", id in starting) }?.let { markSeen(it, false) } }
+            openTask.value?.takeIf { it !in starting || list.any { t -> t.id == it } }?.let { id ->
+                // A task this phone just started may not be on the server yet: its 404 waits for the next poll (#1106).
+                val ev = try { api.events(id) } catch (e: ApiException) { if (NewTaskRules.notYet(e.code, id, startedAt, System.currentTimeMillis())) null else throw e }
+                if (ev != null) { VoiceOutbox.settle(id, ev); if (openTask.value == id) { events.value = ev; cache.saveEvents(id, ev) } }
+            }
+            // The reads worked: an error line an earlier read left goes (it stayed until the app restarted, #1106).
+            error.value = NewTaskRules.afterGoodRead(error.value, readError)
+            readError = null
             if (offline.value) error.value = null
             offline.value = false
             if (me.value == null) runCatching { me.value = api.me(); readTeam(api); todos.value = api.todos() }
@@ -309,7 +323,7 @@ class Store(app: Application) : AndroidViewModel(app) {
             }
         } catch (e: ApiException) {
             // Code 0: no answer at all (Api.sendRaw); else the Taskdesk answered with an error.
-            if (e.code == 0) { offline.value = true; loaded.value = true } else error.value = e.message
+            if (e.code == 0) { offline.value = true; loaded.value = true } else { error.value = e.message; readError = e.message }
         } catch (e: Exception) {
             ErrorLog.add("Reading tasks failed", e)
             // Out of reach (no tailnet, the Taskdesk is down): view only with what the cache has.
@@ -357,9 +371,7 @@ class Store(app: Application) : AndroidViewModel(app) {
     /** Saves one shared or picked file on the Taskdesk; its path goes into the message. */
     private suspend fun upload(api: Api, uri: Uri): String {
         val cr = ctx.contentResolver
-        val name = runCatching {
-            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
+        val name = FileNames.of(ctx, uri)
         val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { cr.openInputStream(uri)?.use { it.readBytes() } }
             ?: throw IllegalStateException(tr("Could not read {name}.", "name" to name))
         if (bytes.size > MAX_UPLOAD) throw IllegalStateException(tr("{name} is larger than 50 MB.", "name" to name))
@@ -608,8 +620,17 @@ class Store(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Another app shared text or files (the share sheet): a new task with them. */
-    fun share(s: Shared) { shared.value = s }
+    /** Another app shared text or files (the share sheet): "Share to…" asks for New task or one of my tasks. */
+    fun share(s: Shared) { sharePick.value = s }
+    /** "Share to…" picked New task. */
+    fun shareToNew() { val s = sharePick.value ?: return; sharePick.value = null; shared.value = s }
+    /** "Share to…" picked one of my tasks: its chat opens with the share in the reply box. */
+    fun shareInto(id: String) {
+        val s = sharePick.value ?: return
+        sharePick.value = null
+        sharedInto.value = id to s
+        open(id)
+    }
 
     data class Toast(val text: String, val undo: (() -> Unit)? = null, val next: String? = null, val at: Long = System.currentTimeMillis())
 
@@ -903,6 +924,11 @@ class Store(app: Application) : AndroidViewModel(app) {
     var keptDraft: Shared? = null
     /** Tasks shown before Taskdesk has them (New task opens at once): they stay in the list until it answers. */
     private val starting = mutableMapOf<String, TaskItem>()
+    /** When this phone started each of its new tasks (ms): a 404 for one of them is "not there yet" for a while
+     *  (NewTaskRules.notYet). */
+    private val startedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** The error line's text when a read (refreshNow) put it there: the next read that works takes it away. */
+    private var readError: String? = null
 
     /** The archive's next page: the first when the Archive opens, then one each time its end scrolls into view. */
     fun loadArchive() {
@@ -925,7 +951,13 @@ class Store(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Another Taskdesk (paired, the demo, or none): nothing of the last one stays, like the iPhone's pair/unpair
+     *  (`me = nil`). The demo's person, error line and chat must not follow the phone to a real server (#1106). */
     private fun resetList() {
+        error.value = null; readError = null
+        me.value = null; people.value = emptyMap(); brokenLogins.value = 0
+        events.value = emptyList(); todos.value = TodosPage(); bots.value = emptyList()
+        starting.clear(); startedAt.clear(); keptNewTask = null
         listEtag = null
         archiveCursor = null
         archiveStarted = false
@@ -954,6 +986,7 @@ class Store(app: Application) : AndroidViewModel(app) {
         val id = keptNewTask?.takeIf { it.first == text && files.isEmpty() }?.second ?: NewTaskRules.newId()
         keptNewTask = null
         val now = System.currentTimeMillis().toDouble()
+        startedAt[id] = System.currentTimeMillis()
         starting[id] = TaskItem(id = id, title = NewTaskRules.title(text), cwd = if (cwd == "auto" || incognito) "~" else cwd, status = "working", busy = true, updatedAt = now, incognito = incognito.takeIf { it })
         tasks.value = withStarting(tasks.value)
         shared.value = null
@@ -1053,6 +1086,7 @@ class Store(app: Application) : AndroidViewModel(app) {
     private fun newVoiceTask(prompt: String, cwd: String, place: String?, provider: String?, model: String?, files: List<Uri>, voice: ByteArray, done: () -> Unit) {
         val p = pairing.value ?: return
         val id = "%08x".format(kotlin.random.Random.nextInt())
+        startedAt[id] = System.currentTimeMillis()
         sending.value = true
         viewModelScope.launch {
             val paths = try { val api = Api(p); files.map { upload(api, it) } } catch (e: Exception) {

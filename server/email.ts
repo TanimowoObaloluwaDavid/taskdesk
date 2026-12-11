@@ -11,7 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import dns from 'node:dns/promises';
-import net from 'node:net';
+import { internalAddress } from './netaddr.ts';
 import { ImapFlow } from 'imapflow';
 import { simpleParser, type ParsedMail } from 'mailparser';
 import nodemailer from 'nodemailer';
@@ -195,15 +195,7 @@ export function emailStatus(person: string | null): EmailStatus {
 const live = (person: string | null) => conns.get(keyOf(person))?.state === 'connected' && isLinked(person) && !!files.read(person).to;
 
 /** An address on this machine, a private network, link-local or the tailnet (100.64.0.0/10): never a mail server. */
-export function internalAddress(ip: string): boolean {
-  const v = net.isIPv6(ip) && /^::ffff:/i.test(ip) ? ip.slice(7) : ip;
-  if (net.isIPv4(v)) {
-    const [a, b] = v.split('.').map(Number);
-    return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168) || a >= 224;
-  }
-  const x = v.toLowerCase();
-  return x === '::' || x === '::1' || /^f[cd]/.test(x) || /^fe[89ab]/.test(x) || /^ff/.test(x);
-}
+export { internalAddress };
 
 /** The server's address, looked up once and checked, so the connection goes where the check looked. */
 async function addressOf(host: string): Promise<string> {

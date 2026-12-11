@@ -76,6 +76,75 @@ function stateDir(userData, control) {
   return path.join(userData, 'mesh', host);
 }
 
+/**
+ * Where a join code's new node comes up: a fresh folder next to the server's own, never the old node's keys. tsnet
+ * ignores a join key while its folder holds a node, so a join as another person (File › Change Server…) kept the old
+ * node and Headscale got two nodes of one machine key, the new one never online (#1112). Only a join that worked
+ * replaces the server's folder (replaceState); a failed one leaves the old node as it was.
+ */
+const joinDir = (state) => `${state}.join`;
+
+/** Whether a state folder holds a node (tsnet's state file): only then there is something to log out. */
+function hasNode(state, { exists = fs.existsSync } = {}) {
+  return exists(path.join(state, 'tailscaled.state'));
+}
+
+/** Remove a folder, also on Windows where a helper that just ended may hold its files a moment longer. */
+function removeDir(dir) {
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}
+
+/** An empty folder for a new join (a cut-off join of before is thrown away). */
+function freshJoinDir(state) {
+  const dir = joinDir(state);
+  removeDir(dir);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
+/** After a join that worked: its folder becomes the server's folder, the old node's keys are gone. */
+function replaceState(state) {
+  removeDir(state);
+  fs.renameSync(joinDir(state), state);
+}
+
+/** The helper's arguments to take the node in `state` off the network. */
+const logoutArgs = ({ control, state, hostname }) => ['--control', control, '--state', state, '--hostname', hostname, '--logout'];
+
+/**
+ * The node kept in `state` leaves the server's network (taskdesk-net --logout: Headscale expires it), before a new
+ * join replaces it. Best effort: resolves {ok, why}, never rejects; a computer without network still joins anew (the
+ * server then lists the old node until someone removes it).
+ */
+function logout({ bin, control, state, hostname = deviceName(), timeoutMs = 25_000, spawnImpl = spawn }) {
+  return new Promise((resolve) => {
+    if (!bin) return resolve({ ok: false, why: 'no helper' });
+    let err = '';
+    let done = false;
+    let child;
+    const finish = (r) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(r);
+    };
+    const timer = setTimeout(() => {
+      finish({ ok: false, why: 'timed out' });
+      try {
+        child?.kill();
+      } catch {}
+    }, timeoutMs);
+    try {
+      child = spawnImpl(bin, logoutArgs({ control, state, hostname }), { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    } catch (e) {
+      return finish({ ok: false, why: e.message });
+    }
+    child.on('error', (e) => finish({ ok: false, why: e.message }));
+    child.stderr?.on('data', (d) => (err = (err + d).slice(-2000)));
+    child.on('exit', (code) => finish(code === 0 ? { ok: true, why: '' } : { ok: false, why: errorText(err, code) }));
+  });
+}
+
 /** This computer's name on the network: its host name, lower case, letters, digits and dashes. */
 function deviceName(host = os.hostname()) {
   const n = String(host || '')
@@ -262,6 +331,13 @@ module.exports = {
   parseJoin,
   serverName,
   stateDir,
+  joinDir,
+  hasNode,
+  freshJoinDir,
+  replaceState,
+  removeDir,
+  logoutArgs,
+  logout,
   deviceName,
   randomPort,
   portFree,

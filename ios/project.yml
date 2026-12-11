@@ -11,7 +11,7 @@ settings:
     # The version name (CFBundleShortVersionString): package.json's version, on every platform the same (docs/RELEASING.md,
     # "Version names"). Kept equal to package.json (release-lib.test.mjs; promote.mjs raises both); testflight.yml sets it
     # from package.json too. The build number (CURRENT_PROJECT_VERSION) is the counter.
-    MARKETING_VERSION: "0.4.0"
+    MARKETING_VERSION: "0.5.0"
     CURRENT_PROJECT_VERSION: "1"
     # Defaults for a plain `xcodegen generate` without the TASKDESK_* variables: xcodegen leaves an unset ${VAR} as is and
     # Xcode resolves it from these. Without a bundle id the app's Info.plist has no CFBundleIdentifier and Xcode's
@@ -62,7 +62,7 @@ targets:
         INFOPLIST_KEY_NSFaceIDUsageDescription: Face ID unlocks a protected account or a website login when you approve an agent's request.
         INFOPLIST_KEY_NSCameraUsageDescription: Scan the pairing QR code from Taskdesk, and take photos to attach to a task.
         INFOPLIST_KEY_NSMicrophoneUsageDescription: Dictation records your voice and turns it into text, on this device or in Taskdesk.
-        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: Dictation shows your words live while you speak.
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: Dictation shows your words live while you speak, and can make the final text on this device.
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: Save images and videos from a task to your photos.
         # Location sharing (LocationShare.swift): off by default; significant changes need no `location` background mode.
         INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: Taskdesk shares where you are with your own agents, only when you turn on location sharing in Settings › Behavior.
@@ -215,6 +215,8 @@ targets:
       - path: ../web/plan.cases.json  # the step list's cases (web/plan.test.ts)
       - path: ../web/quote.cases.json  # reply quotes, the same cases as web/quote.test.ts
         buildPhase: resources
+      - path: ../web/voicebubble.cases.json  # a voice bubble's line and Cancel / Transcribe again, the same cases as web/voice.test.ts
+        buildPhase: resources
       - path: ../web/copyline.cases.json  # copy lines in markdown, the same cases as web/copyline.test.ts
         buildPhase: resources
       - path: ../web/location.cases.json  # location sharing's rules, the same cases as web/location.test.ts
@@ -222,6 +224,8 @@ targets:
       - path: ../web/serverinfo.cases.json  # the Server page's words, the same cases as web/serverinfo.test.ts
         buildPhase: resources
       - path: ../web/care.cases.json  # Settings › Care's words, the same cases as web/care.test.ts
+        buildPhase: resources
+      - path: ../web/sharetargets.cases.json  # "Share to…": the tasks it lists, the same cases as web/sharetargets.test.ts
         buildPhase: resources
       - path: ../web/ui/parts.cases.json  # Notice, Chip, Dot and Progress, the same spec as web/ui/parts.test.ts
         buildPhase: resources

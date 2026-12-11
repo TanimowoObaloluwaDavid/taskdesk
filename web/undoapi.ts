@@ -52,6 +52,14 @@ export const UNDO_TABLE: Record<string, Entry> = {
     what: (a) => (a[2] ? t("Ticked a to-do") : t("Unticked a to-do")),
     inverse: (api, a) => () => api.todo(...([a[0], a[1], !a[2]] as never[])),
   },
+  // Settings › Voice: the choices record at the click (VoiceSettings.tsx); a model's use too.
+  speechModel: {
+    what: (a) => (a[1] === "download" ? t("Downloaded a speech model") : a[1] === "delete" ? t("Deleted a speech model") : t("Stopped a model download")),
+    skip: (a) => a[1] === "use",
+    why: (a) => (a[1] === "download" ? t("Delete it in Settings › Voice.") : t("Download it again in Settings › Voice.")),
+    inverse: (api, a) => (a[1] === "cancel" ? () => api.speechModel(...([a[0], "download"] as never[])) : null),
+  },
+  speechKey: { what: () => t("Saved a speech to text key"), why: SECRET },
   editCardTodo: { what: () => t("Changed a to-do of a card"), why: () => t("Change it again on the card.") },
   cancelQueued: { what: () => t("Took back a message"), why: () => t("Write it again.") },
   command: { what: () => t("Ran a command"), why: () => t("It already ran.") },
@@ -174,6 +182,8 @@ export const UNDO_TABLE: Record<string, Entry> = {
   deleteKey: { what: () => t("Deleted a key"), why: SECRET },
   replaceSecret: { what: () => t("Replaced a key"), why: SECRET },
   loginAgain: { what: () => t("Signed in again"), why: SECRET },
+  // The GitHub App of the sign-in: a change drops the old app's token, so going back needs a new sign-in too.
+  setGithubApp: { what: () => t("Changed the GitHub App"), why: () => t("Set the other app again in Settings › GitHub and sign in again.") },
   // Server browser
   browserRoute: { what: () => t("Changed where a site goes out"), why: () => t("Change it again in the browser's settings.") },
   setSensitiveSites: { what: () => t("Changed the sensitive sites"), why: () => t("Change the list again.") },
@@ -223,18 +233,23 @@ export const AT_CLICK = [
   "remind", "fork", "setBot", "nameJob", "cronJob", "setWork", "rename", "saveSettings", "accountOrder",
   "addTodo", "editTodo", "deleteTodo", "addTodoGroup", "editTodoGroup", "deleteTodoGroup",
   "addIssue", "editIssue", "deleteIssue", "restoreIssue", "addIssueGroup", "editIssueGroup", "deleteIssueGroup",
+  "speechPrefs", "speechMachine",
   "inboxSetRules", "inboxSetAuto", "inboxAddSource", "inboxEditSource", "inboxEditThread", "inboxGmail", "inboxSlackReact",
 ];
 /** Calls that change nothing a person would take back: they read, check, open or preview something, or keep an edit
  *  that has its own undo (the file editor's ⌘Z). */
 export const NO_STEP = [
   "saveFile", "rewindPreview", "inboxSession", "inboxSync", "inboxSearch", "inboxOpen", "inboxContacts", "passwordPreview", "passwordGenerate", "terminal", "openTerminal",
-  "openClaude", "browserTicket", "macBrowserOpen", "checkLogin", "accountCheck", "addAccountStatus", "retryVoice",
+  "openClaude", "browserTicket", "macBrowserOpen", "checkLogin", "accountCheck", "addAccountStatus", "retryVoice", "cancelVoice",
   // Location sharing: the web only turns it off, which deletes the last position on purpose (server/location.ts);
   // turning it on again is the person's choice on the phone (OS permission), not an undo.
   "setLocation",
   // The tour's answers: each step has its own Back in the tour.
   "onboardingStep",
+  // The desktop app reports its own version (Settings › General › Versions); nothing the person changed.
+  "deviceSeen",
+  // The app reports the person's time zone on start (App.tsx): no click of the person's.
+  "setTimeZone",
 ];
 
 /** Wraps every listed call of the api so that it records its step at the click (dropped again when the call fails). */

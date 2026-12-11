@@ -320,7 +320,7 @@ function fieldsOf(f: File, me: string, body: Record<string, unknown>): { error?:
   return { set };
 }
 
-const STATUS_NAME: Record<IssueStatus, string> = { backlog: 'Inbox', todo: 'To do', progress: 'Doing', review: 'To check', done: 'Done', canceled: "Won't do" };
+const STATUS_NAME: Record<IssueStatus, string> = { backlog: 'Backlog', todo: 'To do', progress: 'Doing', review: 'To check', done: 'Done', canceled: "Won't do" };
 
 function log(i: Issue, by: string, t: string) {
   const a = [...(i.activity ?? []), { at: Date.now(), by, text: t }];

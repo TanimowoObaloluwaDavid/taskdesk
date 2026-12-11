@@ -9,4 +9,5 @@ contextBridge.exposeInMainWorld('dict', {
   audio: (pcm, peak) => ipcRenderer.send('dict:audio', { pcm, peak }),
   ended: () => ipcRenderer.send('dict:ended'),
   micError: (message) => ipcRenderer.send('dict:mic-error', String(message)),
+  devices: (labels) => ipcRenderer.send('dict:devices', Array.isArray(labels) ? labels.map(String) : []),
 });

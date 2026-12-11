@@ -1,0 +1,8 @@
+/* not-sent: loaded after styles.css (main.tsx imports every file in web/css). */
+/* A message that did not reach the service ("Not sent", Retry, Edit; optimistic.ts) and a past card's command that
+   never ran ("Command not run"; Mac.tsx NotRun). */
+.msg-unsent { align-items: center; gap: 4px; }
+.cmd-label .not-run { margin-left: auto; }
+.fold-head .not-run { margin-left: 8px; flex: none; }
+.fold-head .card-by + .not-run { margin-left: 8px; }
+.fold-head .fold-q + .not-run { margin-left: auto; }

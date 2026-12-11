@@ -27,8 +27,9 @@ import type { Ctx } from './ctx.ts';
 import { LiveVideo, NotCapturable, liveVideoArgs } from './livevideo.ts';
 import { ChallengeWatcher, isCloudflareCookie } from './cfsolve.ts';
 import { blankTab, tabForUrl } from '../web/tabpick.ts';
-import { keepTabs, openerTask, TabActivity, TAB_SWEEP_MS, watchTabs } from './browsertabs.ts';
+import { keepTabs, maxTabs, openerTask, TabActivity, TAB_SWEEP_MS, type TabTaskKind, taskKindOf, watchTabs } from './browsertabs.ts';
 import { getTask, onChange, openSignInCards } from './store.ts';
+import { openApprovalTaskIds } from './taskapprovals.ts';
 import { startDisplay, xvfbBin } from './xdisplay.ts';
 import { hostSocket } from './browserhost.ts';
 import { RealInput } from './realinput.ts';
@@ -36,6 +37,7 @@ import { applyWebRtcPolicy, browserExits, browserNetworkArgs, browserTimeZone, c
 import { SiteProxy } from './browserproxy.ts';
 import { Pacer, pacedMethod } from './careful.ts';
 import { type Download, SEND_MAX, watchDownloads } from './browserdownloads.ts';
+import { freezeIdleMs, TabFreezer } from './tabfreeze.ts';
 import { PasskeyRelay } from './passkeyrelay.ts';
 import { UaPersona } from './uapersona.ts';
 import { macConnected, macPasskeys, passkeyOnMac } from './macchannel.ts';
@@ -2390,6 +2392,13 @@ export function claimTab(profile: string, targetId: string, task: string | null)
   profiles.get(profile)?.view.tabsChanged();
 }
 
+/** The tab belongs to no task any more (a done task's kept tab that went blank, browsertabs.ts tabsToBlank). */
+function releaseTab(profile: string, targetId: string) {
+  if (!tabTasks.get(profile)?.delete(targetId)) return;
+  saveTabTasks();
+  profiles.get(profile)?.view.tabsChanged();
+}
+
 /** The tab the running agent call used last (its step's picture), per profile. */
 const lastTouched = new Map<string, string>();
 /** Tools that change a page (a step in the replay strip); reading tools are left out. */
@@ -2431,10 +2440,18 @@ function tabActivity(profile: string): TabActivity {
 }
 /** Closes the tabs nobody needs any more, per profile (set while its Chrome runs). */
 const sweepers = new Map<string, () => Promise<number>>();
-/** A task's tabs close when it is archived or deleted; a tab of no task when nobody used it for a day. */
+/** A task's tabs close when it is archived or deleted (the idle times are in browsertabs.ts). */
 const taskDone = (task: string) => {
   const t = getTask(task);
   return !t || t.status === 'archived';
+};
+/** The tasks with an open approval, read at most every 10 s (one sweep asks for every tab). */
+let approvals = { at: 0, ids: new Set<string>() };
+/** What a tab's task does (browsertabs.ts): busy (working, an open card or approval: 24 h, never by the cap), scheduled
+ *  (a Bot, a running workflow, a reminder: 6 h), else idle (finished or nothing open: 1 h, and the cap). */
+const taskKind = (task: string): TabTaskKind => {
+  if (Date.now() - approvals.at > 10_000) approvals = { at: Date.now(), ids: openApprovalTaskIds() };
+  return taskKindOf(getTask(task), approvals.ids.has(task));
 };
 let sweepSoon: NodeJS.Timeout | null = null;
 function sweepAllSoon(ms = 3_000) {
@@ -2444,6 +2461,18 @@ function sweepAllSoon(ms = 3_000) {
     for (const [name, sweep] of sweepers) void sweep().catch((e) => console.error(`[browser ${name}] closing tabs: ${(e as Error).message}`));
   }, ms);
   sweepSoon.unref();
+}
+
+/** Frames (a tab's main frame id is the tab's id) with a download running, per profile: their tabs are never frozen. */
+const downloading = new Map<string, string[]>();
+/** The idle-tab freezer per profile (tabfreeze.ts). */
+const freezers = new Map<string, TabFreezer>();
+/** Tabs never to freeze now: the one someone watches, the one a running agent call uses, a download's tab. */
+function freezeKeep(profile: string, view: LiveView): string[] {
+  const keep = [...view.inUse(), ...(downloading.get(profile) ?? [])];
+  const touched = lastTouched.get(profile);
+  if (callingTask.get(profile) && touched) keep.push(touched);
+  return keep;
 }
 
 type Profile = { name: string; browser: ServerBrowser; view: LiveView; endpoint: Endpoint | null };
@@ -2620,7 +2649,7 @@ export async function startBrowsers() {
           }),
         )
         .catch((e) => console.error(`[browser ${name}] keeping tabs: ${(e as Error).message}`));
-      // Tabs nobody needs any more close by themselves (browsertabs.ts): a done task's at once, any unused one after a day.
+      // Tabs nobody needs any more close by themselves (browsertabs.ts): a done task's at once, unused ones after 1 to 24 h by what their task does, the oldest idle ones over the cap.
       sweepers.delete(name);
       // A new Chrome: the tabs of the one before are gone without a close event, so their trail goes too.
       trails.set(name, new SiteTrail());
@@ -2640,8 +2669,15 @@ export async function startBrowsers() {
             },
             onUrl: (id, url) => siteTrail(name).visit(id, url, sensitiveSites()),
             onClosed: (id) => siteTrail(name).close(id),
+            onBlanked: (id) => releaseTab(name, id),
             taskDone,
-            keep: () => p.view.inUse(),
+            taskKind,
+            max: maxTabs(),
+            // The watched tab, and the tab a running agent call uses.
+            keep: () => {
+              const touched = callingTask.get(name) ? lastTouched.get(name) : undefined;
+              return touched ? [...p.view.inUse(), touched] : p.view.inUse();
+            },
             onLog: (l) => console.log(`[browser ${name}] ${l}`),
           }),
         )
@@ -2658,10 +2694,22 @@ export async function startBrowsers() {
             cdp,
             dir: path.join(BROWSER_DIR, 'downloads', name),
             taskOf: (id) => tabTask(name, id).task ?? callingTask.get(name) ?? undefined,
-            onChange: (list) => p.view.setDownloads(list),
+            onChange: (list) => {
+              downloading.set(name, list.filter((d) => d.state === 'progress' && d.tab).map((d) => d.tab!));
+              p.view.setDownloads(list);
+            },
           }),
         )
         .catch((e) => console.error(`[browser ${name}] downloads: ${(e as Error).message}`));
+      // Idle tabs are frozen (tabfreeze.ts): no CPU for pages nobody uses; any message for one makes it active first.
+      freezers.get(name)?.stop();
+      freezers.delete(name);
+      const idle = freezeIdleMs();
+      if (idle > 0) {
+        const freezer = new TabFreezer({ mux: m, idleMs: idle, keep: () => freezeKeep(name, p.view), busyFrames: () => downloading.get(name) ?? [], onLog: (l) => console.log(`[browser ${name}] ${l}`) });
+        freezers.set(name, freezer);
+        void freezer.start().catch((e) => console.error(`[browser ${name}] freezing idle tabs: ${(e as Error).message}`));
+      }
       // Sensitive sites (sensitive.ts): wiped once after Chrome is up, after its tabs came back (browsertabs.ts).
       setTimeout(() => {
         if (browser.mux === m) void wipeSensitive(name, 'start');

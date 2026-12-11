@@ -95,9 +95,12 @@ export function helperId(helperApp, appId = APP_ID) {
 /**
  * plutil edits of the app's Info.plist: [[key, type, value]] for `plutil -replace key -<type> value`. The bundle
  * names, id and version (Squirrel.Mac compares CFBundleShortVersionString), taskdesk:// links (join codes, main.cjs
- * open-url), the texts macOS shows for the microphone (dictation) and Apple Events (Chrome and window tiling), and
- * the minimum macOS. Pure.
+ * open-url), the texts macOS shows for the microphone (dictation), Apple Events (Chrome and window tiling) and the
+ * local network (#1283), and the minimum macOS. Pure.
  */
+/** The local network alert's reason (Info.plist NSLocalNetworkUsageDescription). */
+export const LOCAL_NETWORK_TEXT = 'Taskdesk connects this computer to your Taskdesk server. Allow it when that server is on your local network (at home or in the office); a server on the internet works without it.';
+
 export function infoPlistEdits(version) {
   return [
     ['CFBundleExecutable', 'string', 'Taskdesk'],
@@ -112,6 +115,9 @@ export function infoPlistEdits(version) {
     ['CFBundleURLTypes', 'json', JSON.stringify([{ CFBundleURLName: 'Taskdesk', CFBundleURLSchemes: ['taskdesk'] }])],
     ['NSMicrophoneUsageDescription', 'string', 'Taskdesk turns what you say into text when you hold fn (dictation).'],
     ['NSAppleEventsUsageDescription', 'string', 'Taskdesk opens links in Google Chrome and puts its window next to Chrome.'],
+    // macOS 15+ asks "Allow Taskdesk to find devices on local networks?" (#1283); without this text the alert gives no
+    // reason. Taskdesk itself only needs the local network for a server on it (the rest goes to loopback or out).
+    ['NSLocalNetworkUsageDescription', 'string', LOCAL_NETWORK_TEXT],
     ['NSHumanReadableCopyright', 'string', 'MIT License, Taskdesk contributors'],
   ];
 }
@@ -225,7 +231,9 @@ export function loginsInfoPlist(version) {
 `;
 }
 
-function swiftBuild(src, out, cpus, log) {
+/** `optional`: a helper that needs a newer SDK than the build machine may have (the Apple speech helper needs the
+ *  macOS 26 SDK); a failed build only leaves it out. */
+function swiftBuild(src, out, cpus, log, { optional = false } = {}) {
   if (spawnSync('swiftc', ['--version'], { stdio: 'ignore' }).status !== 0) {
     log(`No swiftc: ${path.basename(out)} is not in this build.`);
     return false;
@@ -236,6 +244,10 @@ function swiftBuild(src, out, cpus, log) {
     for (const c of cpus) run('swiftc', ['-O', '-target', target[c], src, '-o', path.join(tmp, c)]);
     fs.mkdirSync(path.dirname(out), { recursive: true });
     lipoJoin(cpus.map((c) => path.join(tmp, c)), out);
+  } catch (e) {
+    if (!optional) throw e;
+    log(`${path.basename(out)} is not in this build: ${e.message}`);
+    return false;
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -314,6 +326,9 @@ export async function buildMac({ root, electronDir, outRoot, version, arch = hos
     if (swiftBuild(path.join(root, 'native', 'loginskey.swift'), path.join(service, 'bin', LOGINS_BUNDLE, 'Contents', 'MacOS', 'taskdesk-logins'), cpus, log)) {
       fs.writeFileSync(path.join(service, 'bin', LOGINS_BUNDLE, 'Contents', 'Info.plist'), loginsInfoPlist(version));
     }
+    // Apple's on-device speech to text (server/speech/apple.ts; electron/localservice.cjs passes its path). Needs the
+    // macOS 26 SDK: a build machine with an older Xcode leaves it out, and the app then has dictation's other engines.
+    swiftBuild(path.join(root, 'native', 'applespeech.swift'), path.join(service, 'bin', 'taskdesk-applespeech'), cpus, log, { optional: true });
 
     // 5. Ad hoc signature: an Apple silicon Mac starts no unsigned code. scripts/mac-sign.mjs signs it for real.
     run('codesign', ['--force', '--deep', '--sign', '-', app]);

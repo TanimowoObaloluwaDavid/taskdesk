@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { DATA_DIR, addEvent, createTask, getEvents, getTask, listTasks, updateTask, type Task } from './store.ts';
 import { isMultiplayer, listPeople, getPerson } from './people.ts';
 import { insideHome, personHome } from './authz.ts';
-import { nextCron } from './runner.ts';
+import { nextCron, personZone } from './cronzone.ts';
 import { retroIntro, retroRunPrompt } from './prompts.ts';
 import { userName } from './settings.ts';
 import { isServer } from './mode.ts';
@@ -78,7 +78,7 @@ export function ensureRetro(): string[] {
     const p = getProvider(use.provider);
     const model = use.model ?? (p.kind === 'claude' ? 'opus' : (p.models.find(Boolean) ?? ''));
     const task = createTask({ prompt: retroIntro(name), cwd, model, provider: p.id, title: NIGHTLY_TITLE, quiet: true, ...(owner ? { owner, createdBy: { kind: 'person', person: owner } } : {}) });
-    const next = nextCron(RETRO_CRON, Date.now()) ?? Date.now() + 864e5;
+    const next = nextCron(RETRO_CRON, Date.now(), personZone(owner)) ?? Date.now() + 864e5;
     updateTask(task.id, { status: 'input', pending: 'done', workflow: { jobs: [{ id: randomUUID().slice(0, 8), cron: RETRO_CRON, prompt: retroRunPrompt(owner ?? null, retroKit()), nextRunAt: next }] } });
     addEvent(task.id, { kind: 'done', summary: task.prompt, links: [] });
     state[id] = { taskId: task.id };
@@ -193,7 +193,7 @@ export function setNightly(person: string | null, on: boolean): NightlyStatus {
   }
   if (task?.workflow) {
     const ids = new Set(jobs.map((j) => j.id));
-    const next = nextCron(RETRO_CRON, Date.now()) ?? Date.now() + 864e5;
+    const next = nextCron(RETRO_CRON, Date.now(), personZone(task.owner)) ?? Date.now() + 864e5;
     updateTask(task.id, { workflow: { jobs: task.workflow.jobs.map((j) => (ids.has(j.id) ? (on ? { ...j, paused: null, failures: 0, nextRunAt: j.nextRunAt > Date.now() ? j.nextRunAt : next } : { ...j, paused: Date.now() }) : j)) } });
   }
   return nightlyStatus(person);

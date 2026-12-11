@@ -61,6 +61,8 @@ if [ -e "$L/busy-$unit" ]; then
   echo "Failed to start transient service unit: Unit $unit.service was already loaded or has a fragment file." >&2
   exit 1
 fi
+# What the session was told (a test that needs it): the SDK's stream on stdin, until it closes or a second passes.
+[ -e "$L/read-stdin" ] && timeout 1 cat >> "$L/$unit.stdin"
 echo "no claude here" >&2
 exit 1
 `,
@@ -495,6 +497,43 @@ test('an incognito task runs in its box: no Taskdesk prompt, tools or name; Task
   }
 });
 
+test('an answer and a message sent while no Claude account is usable reach the agent when the task goes on (#1133)', async () => {
+  const accounts = await import('./accounts.ts');
+  const { resumeLimited } = await import('./runner.ts');
+  // The only account is at its limit for a moment: no session starts, the task waits at the limit. (Before the next
+  // test, which leaves the account limited for an hour.)
+  accounts.serverLimitHit('test', Date.now() + 300);
+  const task = ownTask('sam');
+  const card = store.addEvent(task.id, { kind: 'ask', question: 'Keep it or archive it?', options: [{ label: 'Keep' }, { label: 'Archive' }], links: [], commands: [] });
+  store.updateTask(task.id, { status: 'input', pending: 'ask' });
+  await send(task.id, 'Keep', 'continue', 'person', card.id, { person: 'sam' });
+  assert.equal(store.getTask(task.id)!.pending, 'limit');
+  const asked = store.getEvents(task.id).find((e) => e.id === card.id);
+  assert.ok(asked?.kind === 'ask' && asked.answered, 'the card is answered, so it is not asked again');
+  // A plain message during the pause waits too (same bug).
+  await send(task.id, 'and also check the logs', 'continue', 'person', undefined, { person: 'sam' });
+  assert.equal(store.getTask(task.id)!.pending, 'limit');
+  const held = (store.getTask(task.id)!.unread ?? []).map((u) => u.text).join('\n\n');
+  assert.ok(held.startsWith('Keep') && held.indexOf('and also check the logs') > 0, 'both wait, in order');
+
+  // The limit is over: the task goes on, and the agent reads the answer and the message first.
+  await new Promise((r) => setTimeout(r, 400));
+  const unit = unitForTask(task.id);
+  fs.writeFileSync(path.join(log, 'read-stdin'), '');
+  try {
+    assert.equal(resumeLimited({ provider: 'claude', model: 'opus' }, false, 'Taskdesk can go on with a Claude account again. Continue where you stopped.', true), 1);
+    for (let i = 0; i < 100 && (store.getTask(task.id)!.busy || !fs.existsSync(path.join(log, `${unit}.stdin`))); i++) await new Promise((r) => setTimeout(r, 50));
+  } finally {
+    fs.rmSync(path.join(log, 'read-stdin'), { force: true });
+  }
+  const told = fs.readFileSync(path.join(log, `${unit}.stdin`), 'utf8');
+  const keep = told.indexOf('Keep');
+  assert.ok(keep >= 0, 'the agent gets the answer');
+  assert.ok(told.indexOf('and also check the logs') > keep, 'and the message after it');
+  assert.ok(told.indexOf('Continue where you stopped') > keep, 'before the note that it goes on');
+  assert.deepEqual(store.getTask(task.id)!.unread ?? [], [], 'read once, then gone');
+});
+
 test('all Claude accounts already limited before a turn starts: falls back to a flat-rate provider and remembers limitFrom', async () => {
   const accounts = await import('./accounts.ts');
   fs.writeFileSync(path.join(data, 'providers.json'), JSON.stringify([
@@ -519,6 +558,10 @@ test('all Claude accounts already limited before a turn starts: falls back to a 
     await send(stuck.id, 'still limited', 'continue', 'person', undefined, { person: 'sam' });
     assert.equal(store.getTask(stuck.id)!.pending, 'limit');
     assert.equal(store.getTask(stuck.id)!.provider, undefined);
+    // A real limit (an account there, but limited) keeps the limit text and banner; no account at all: noaccount.test.ts (#1336).
+    assert.ok(!store.getTask(stuck.id)!.limitNoModel, 'the usage-limit banner, not "no model connected"');
+    const said = store.getEvents(stuck.id).filter((e) => e.kind === 'status').map((e) => (e.kind === 'status' ? e.text : '')).join('\n');
+    assert.match(said, /No Claude account is usable right now \(all limited/);
 
     // Once a flat-rate fallback provider becomes available, resumeOnFallback moves the waiting task onto it.
     fs.writeFileSync(path.join(data, 'providers.json'), JSON.stringify([

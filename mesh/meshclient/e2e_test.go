@@ -229,3 +229,57 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatal("bob reached alice's device")
 	}
 }
+
+// A computer that joined as one person and then gets another person's join code (File › Change Server…, #1112): the
+// old node leaves the network (Logout) and the new join starts in a fresh state folder, so the server gets a second,
+// separate node that comes up as the new person, never two nodes with the same machine key.
+func TestRejoinAsAnotherPerson(t *testing.T) {
+	control, cli := headscale(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	oldDir := t.TempDir()
+	alice, err := Start(ctx, Config{ControlURL: control, AuthKey: joinKey(t, cli, "alice@taskdesk.invalid"), StateDir: oldDir, Hostname: "mac", Target: "taskdesk.mesh.internal:80"})
+	must(t, err)
+	alice.Close()
+
+	must(t, Logout(ctx, Config{ControlURL: control, StateDir: oldDir, Hostname: "mac"}))
+	// Nothing left to log out: no error.
+	must(t, Logout(ctx, Config{ControlURL: control, StateDir: oldDir, Hostname: "mac"}))
+	must(t, Logout(ctx, Config{ControlURL: control, StateDir: t.TempDir(), Hostname: "mac"}))
+
+	bob, err := Start(ctx, Config{ControlURL: control, AuthKey: joinKey(t, cli, "bob@taskdesk.invalid"), StateDir: t.TempDir(), Hostname: "mac", Target: "taskdesk.mesh.internal:80"})
+	must(t, err)
+	defer bob.Close()
+
+	type node struct {
+		MachineKey string `json:"machine_key"`
+		NodeKey    string `json:"node_key"`
+		User       struct {
+			Name string `json:"name"`
+		} `json:"user"`
+		Expiry *struct {
+			Seconds int64 `json:"seconds"`
+		} `json:"expiry"`
+	}
+	var nodes []node
+	must(t, json.Unmarshal(cli("nodes", "list"), &nodes))
+	byUser := map[string]node{}
+	for _, n := range nodes {
+		byUser[n.User.Name] = n
+	}
+	a, okA := byUser["alice@taskdesk.invalid"]
+	b, okB := byUser["bob@taskdesk.invalid"]
+	if !okA || !okB {
+		t.Fatalf("nodes: %+v", nodes)
+	}
+	if a.MachineKey == b.MachineKey || a.NodeKey == b.NodeKey {
+		t.Fatalf("bob's node re-used alice's keys: %+v", nodes)
+	}
+	if a.Expiry == nil || a.Expiry.Seconds <= 0 || time.Unix(a.Expiry.Seconds, 0).After(time.Now()) {
+		t.Fatalf("alice's old node is not logged out (expiry %+v)", a.Expiry)
+	}
+	if bob.IP() == "" {
+		t.Fatal("bob's node has no address")
+	}
+}

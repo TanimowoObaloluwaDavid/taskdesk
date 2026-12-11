@@ -77,7 +77,8 @@ const PASS = ['USER', 'LOGNAME', 'LANG', 'LC_ALL', 'DISPLAY', 'WAYLAND_DISPLAY',
 /**
  * The service's environment. PATH: the app's Node (node, npm, npx for connectors) and `taskdesk` first, then the
  * person's ~/.local/bin (Claude Code's installer puts `claude` there), Homebrew and the system. `helpers`: the Mac's
- * Touch ID helpers inside the app, when the build has them (server/macguardmac.ts, server/loginsmac.ts).
+ * Touch ID helpers and the Apple speech helper inside the app, when the build has them (server/macguardmac.ts,
+ * server/loginsmac.ts, server/speech/apple.ts).
  */
 function serviceEnv({ bundle, home, port = DEFAULT_PORT, version, base = {}, platform = process.platform, helpers = {} }) {
   const env = {};
@@ -94,6 +95,8 @@ function serviceEnv({ bundle, home, port = DEFAULT_PORT, version, base = {}, pla
   if (port !== DEFAULT_PORT) env.TASKDESK_PORT = String(port);
   if (helpers.guard) env.TASKDESK_GUARD_HELPER = helpers.guard;
   if (helpers.logins) env.TASKDESK_LOGINS_HELPER = helpers.logins;
+  // Apple's on-device speech to text (native/applespeech.swift, server/speech/apple.ts), when the build has it.
+  if (helpers.speech) env.TASKDESK_APPLE_SPEECH_BIN = helpers.speech;
   return env;
 }
 
@@ -177,6 +180,8 @@ function shouldStart({ bundle, selfService, platform = process.platform, private
  * Returns { mode, retry(), stop() }: retry() (the start page's retry loop) starts a child again that ended; stop()
  * ends a child (launchd's job keeps running, like install.sh's).
  */
+const LOAD_TRIES = 5;
+
 function start({ bundle, url, version, home, platform = process.platform, appPath, env: base = process.env, uid, deps }) {
   const { spawn, execFile, log } = deps;
   const fsx = deps.fs || fs;
@@ -184,7 +189,7 @@ function start({ bundle, url, version, home, platform = process.platform, appPat
   const helpers = {};
   // The logins helper is a signed bundle (its keychain group binds the key to it, docs/logins.md); an older build had a
   // plain binary.
-  for (const [k, f] of [['guard', 'taskdesk-guard'], ['logins', 'TaskdeskLogins.app/Contents/MacOS/taskdesk-logins'], ['logins', 'taskdesk-logins']]) {
+  for (const [k, f] of [['guard', 'taskdesk-guard'], ['logins', 'TaskdeskLogins.app/Contents/MacOS/taskdesk-logins'], ['logins', 'taskdesk-logins'], ['speech', 'taskdesk-applespeech']]) {
     if (helpers[k]) continue;
     const p = path.join(bundle.bin, f);
     if (platform === 'darwin' && fsx.existsSync(p)) helpers[k] = p;
@@ -209,38 +214,53 @@ function start({ bundle, url, version, home, platform = process.platform, appPat
     // failed load (a transient launchd error) is tried again by retry() and at the next start, never skipped as "same".
     let installed = false;
     const domain = `gui/${uid}`;
-    const load = (fresh) => {
+    const wait = deps.wait || ((ms) => new Promise((r) => setTimeout(r, ms)));
+    const run = (args) => new Promise((resolve) => execFile('launchctl', args, (err) => resolve(err || null)));
+    // A bootstrap right after a bootout fails with "5: Input/output error" while launchd still tears the old job down
+    // (#1422: 3 of 3 times after an app update, the service then gone for a minute). So: wait until launchd no longer
+    // has the job, then bootstrap, and try the bootstrap again a few times on an error.
+    const load = async (fresh) => {
       loading = true;
-      const bootstrap = () =>
-        execFile('launchctl', ['bootstrap', domain, plist], (err) => {
-          loading = false;
-          log(err ? `launchd: could not load: ${err.message}` : 'launchd: loaded');
-          if (err) return;
-          installed = true;
-          execFile('launchctl', ['kickstart', `${domain}/${LABEL}`], () => {});
-        });
-      if (fresh) execFile('launchctl', ['bootout', `${domain}/${LABEL}`], () => bootstrap());
-      else bootstrap();
+      try {
+        if (fresh) {
+          await run(['bootout', `${domain}/${LABEL}`]);
+          for (let i = 0; i < 20 && !(await run(['print', `${domain}/${LABEL}`])); i++) await wait(250);
+        }
+        let err = null;
+        for (let i = 0; i < LOAD_TRIES; i++) {
+          if (i) await wait(1000 * i);
+          err = await run(['bootstrap', domain, plist]);
+          // Loaded meanwhile (keepServiceLoaded, a second app): that is what we wanted.
+          if (err && !(await run(['print', `${domain}/${LABEL}`]))) err = null;
+          if (!err) break;
+          log(`launchd: could not load (try ${i + 1}): ${err.message}`);
+        }
+        if (err) return;
+        log('launchd: loaded');
+        installed = true;
+        await run(['kickstart', `${domain}/${LABEL}`]);
+      } finally {
+        loading = false;
+      }
     };
     const install = () => {
       fsx.mkdirSync(path.dirname(plist), { recursive: true });
       fsx.writeFileSync(`${plist}.tmp`, wanted, { mode: 0o600 });
       fsx.renameSync(`${plist}.tmp`, plist);
-      load(true);
+      return load(true);
     };
     // The plist on disk is already the app's newest: load it when launchd does not have it (an earlier load failed).
-    const ensureLoaded = () => {
+    const ensureLoaded = async () => {
       if (loading) return;
       loading = true;
-      execFile('launchctl', ['print', `${domain}/${LABEL}`], (err) => {
-        loading = false;
-        if (!err) {
-          installed = true;
-          return;
-        }
-        log('launchd: the job is not loaded: loading it');
-        load(false);
-      });
+      const err = await run(['print', `${domain}/${LABEL}`]);
+      loading = false;
+      if (!err) {
+        installed = true;
+        return;
+      }
+      log('launchd: the job is not loaded: loading it');
+      await load(false);
     };
     // No plist yet: write the job only when nothing answers on the port. A service someone runs by hand there (a
     // checkout, no launchd job) would make the app's job fail to bind and launchd restart it again and again.
@@ -252,7 +272,7 @@ function start({ bundle, url, version, home, platform = process.platform, appPat
           log(`launchd: a service already answers at ${url}: using it, no job written`);
           return;
         }
-        if (!stopped) install();
+        if (!stopped) await install();
       } finally {
         checking = false;
       }
@@ -271,8 +291,8 @@ function start({ bundle, url, version, home, platform = process.platform, appPat
         if (await deps.canReplace?.(url) && !stopped) {
           // A second Taskdesk app may have replaced the plist while this app was waiting.
           const again = fsx.readFileSync(plist, 'utf8');
-          if (plistAction(again, wanted) === 'write') install();
-          else if (plistAction(again, wanted) === 'same') ensureLoaded();
+          if (plistAction(again, wanted) === 'write') await install();
+          else if (plistAction(again, wanted) === 'same') await ensureLoaded();
           else installed = true;
         }
       } catch (err) {
@@ -285,7 +305,8 @@ function start({ bundle, url, version, home, platform = process.platform, appPat
     else if (action === 'write') void retry();
     else if (action === 'same') ensureLoaded();
     else installed = true;
-    return { mode: action === 'foreign' ? 'install.sh' : 'launchd', retry, stop: () => { stopped = true; } };
+    // busy(): a load runs now: keepServiceLoaded (main.cjs) must not bootstrap the job a second time meanwhile.
+    return { mode: action === 'foreign' ? 'install.sh' : 'launchd', retry, busy: () => loading || checking, stop: () => { stopped = true; } };
   }
 
   // A child of the app.

@@ -130,6 +130,8 @@ class MainActivity : ComponentActivity() {
                 val providers by store.providers.collectAsState()
                 val usageRefreshing by store.usageRefreshing.collectAsState()
                 val shared by store.shared.collectAsState()
+                val sharePick by store.sharePick.collectAsState()
+                val sharedInto by store.sharedInto.collectAsState()
                 val autoNext by store.autoNext.collectAsState()
                 val sub by subpage.collectAsState()
                 val bugSheet by store.bugSheet.collectAsState()
@@ -171,8 +173,9 @@ class MainActivity : ComponentActivity() {
                 var usageReport by rememberSaveable { mutableStateOf(false) }
                 var addAccount by rememberSaveable { mutableStateOf(false) }
                 var notifications by rememberSaveable { mutableStateOf(false) }
-                // Something shared from another app starts a new task with it.
+                // Something shared from another app: "Share to…" first (below), then New task opens with it when picked.
                 LaunchedEffect(shared) { if (shared != null && pairing != null) { store.loadNewTask(); newTask = true } }
+                LaunchedEffect(sharePick) { if (sharePick != null && pairing != null) store.setTab(Store.Tab.TASKS) }
                 // A new task that did not start (like the iPhone): its text and files go back into New task on a tap.
                 val notStarted by store.notStarted.collectAsState()
                 notStarted?.let { ns ->
@@ -233,17 +236,21 @@ class MainActivity : ComponentActivity() {
                     onShortcut = { k -> onKey(k) }
                     onDispose { onShortcut = null }
                 }
-                val taskList: @Composable () -> Unit = {
+                // The task list; with a `pick` it is "Share to…" (a row or Bot takes the share, New task on top).
+                val taskListFor: @Composable (dev.taskdesk.mobile.ui.ListPick?) -> Unit = { pick ->
                     TaskListScreen(
-                        tasks, loaded, error, segment, store::setSegment, onOpen = { id -> newTask = false; store.open(id) },
-                        onNew = { store.loadNewTask(); newTask = true },
+                        tasks, loaded, error, segment, store::setSegment,
+                        onOpen = { id -> newTask = false; if (pick != null) store.shareInto(id) else store.open(id) },
+                        onNew = { if (pick != null) store.shareToNew() else { store.loadNewTask(); newTask = true } },
                         workingChip = me?.workingChip == true, offline = offline, bots = bots,
                         viewer = Viewer.of(me), who = who, onWho = store::setWho, people = people,
                         hidden = hiddenRows, updating = updating, refreshing = refreshing,
                         onRefresh = store::pullRefresh, onRowAction = store::listAction, onPin = store::setPin, onSeen = store::markSeen,
                         archiveMore = archiveMore, onArchiveMore = store::loadArchive,
+                        pick = pick,
                     )
                 }
+                val taskList: @Composable () -> Unit = { taskListFor(null) }
                 val media = remember(pairing) { MediaLoader(pairing?.let { Api(it) }, cacheDir) }
                 val voiceOn = me?.micShown != false
                 val names = providers.associate { it.id to it.name.ifBlank { it.id } }
@@ -258,7 +265,8 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     // A preview beside the chat takes the list's place (the iPhone's browser beside the chat does the same).
-                    showList = tab == Store.Tab.TASKS && !(listHidden && (open != null || newTask)) && !(split != null && preview != null && open != null),
+                    // "Share to…" is the list itself: on a wide window it takes the whole width, not a second list beside it.
+                    showList = tab == Store.Tab.TASKS && !(sharePick != null && pairing != null) && !(listHidden && (open != null || newTask)) && !(split != null && preview != null && open != null),
                     list = { CompositionLocalProvider(dev.taskdesk.mobile.ui.LocalOpenTask provides open) { taskList() } },
                 ) {
                     when {
@@ -313,6 +321,12 @@ class MainActivity : ComponentActivity() {
                             else if (sub == "connectors") dev.taskdesk.mobile.ui.ConnectorsScreen(Api(pairing!!), loginReturn, offline, onBroken = { store.brokenLogins.value = it }) { subpage.value = null }
                             else dev.taskdesk.mobile.ui.ProtectedScreen(store.vault) { subpage.value = null }
                         }
+                        // "Share to…": what another app shared, for New task or any session I may write into (like
+                        // WhatsApp's chat picker): the task list with its views, the Bots and Mine or Everyone.
+                        sharePick != null && pairing != null -> {
+                            BackHandler { store.sharePick.value = null }
+                            taskListFor(dev.taskdesk.mobile.ui.sharePick(sharePick!!) { store.sharePick.value = null })
+                        }
                         // On a wide window the new task and the chat take the right column, beside the list (Tasks only).
                         newTask && (!frame || tab == Store.Tab.TASKS) -> {
                             val close = { newTask = false; store.shared.value = null }
@@ -332,6 +346,8 @@ class MainActivity : ComponentActivity() {
                             val chat: @Composable () -> Unit = {
                                 ChatScreen(
                                     tasks.firstOrNull { it.id == id }, events, sending, error,
+                                    sharedIn = sharedInto?.takeIf { it.first == id }?.second,
+                                    onSharedTaken = { store.sharedInto.value = null },
                                     cards = cardActions(id) { u -> liveUrl = u.orEmpty() },
                                     openBrowser = if (hasBrowser) ({ liveUrl = "" }) else null,
                                     openPreview = { pv -> preview = pv },
@@ -460,7 +476,7 @@ class MainActivity : ComponentActivity() {
                                             switchAccount = if (accounts.isNotEmpty()) ({ accountSwitch = "settings" }) else null,
                                             computer = if (pairing?.isDemo != true && macPage?.side == "server" && macPage?.paired != null || vaultPage?.mac != null) ({ subpage.value = "mac" }) else null,
                                             server = if (pairing?.isDemo == true) null else ({ subpage.value = "server" }),
-                                            loadServer = if (pairing?.isDemo == true) null else ({ dev.taskdesk.mobile.ui.loadServer(Api(pairing!!), dev.taskdesk.mobile.ui.appBuild(this@MainActivity)) }),
+                                            loadServer = if (pairing?.isDemo == true) null else ({ dev.taskdesk.mobile.ui.loadServer(Api(pairing!!), dev.taskdesk.mobile.ui.appBuild(this@MainActivity), dev.taskdesk.mobile.ui.appVersionName(this@MainActivity)) }),
                                             loadCare = if (pairing?.isDemo == true) null else ({ Api(pairing!!).care() }),
                                             setCare = if (pairing?.isDemo == true) null else ({ body -> Api(pairing!!).setCare(body) }),
                                             openUrl = { url -> LinkOpening.open(this@MainActivity, url) },
@@ -553,6 +569,8 @@ class MainActivity : ComponentActivity() {
                     @Suppress("DEPRECATION") listOfNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
                 }
                 if (text.isNotBlank() || uris.isNotEmpty()) {
+                    // The files' names now, while the share's read grant is surely there ("Share to…", chips, upload).
+                    FileNames.remember(this, uris)
                     store.share(Store.Shared(text, uris))
                     if (store.pairing.value == null) Toast.makeText(this, tr("Connect this phone to your Taskdesk first."), Toast.LENGTH_LONG).show()
                 }
@@ -566,7 +584,10 @@ class MainActivity : ComponentActivity() {
         }
         // A Taskdesk network join code (Settings › Taskdesk network › Add a phone): the pairing screen shows the progress.
         if (data != null && data.startsWith("taskdesk://join")) {
-            if (!store.pair(data)) Toast.makeText(this, tr("Not a Taskdesk network join code."), Toast.LENGTH_LONG).show()
+            if (!store.pair(data)) {
+                val msg = if (Pairing.isComputerJoin(data)) Pairing.computerCodeHint() else tr("Not a Taskdesk network join code.")
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            }
         }
         // A connector's sign-in page is done (server googlesignin.ts / oauthcallback: taskdesk://logins?connectorLogin=…&ok=1
         // or &error=…): bringing the app back closed the in-app tab; the Connectors page says how it went.

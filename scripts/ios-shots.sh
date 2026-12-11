@@ -390,6 +390,13 @@ dark_shots() { # the main screens in dark mode (contrast: nothing light on light
   shot 66-dark-new-task 8 -demoNew 1
   xcrun simctl ui "$DEV" appearance light
 }
+# SHOTS_ONLY=share: "Share to…" after a share from another app, and the chat of the picked task with it in the reply box.
+share_shots() {
+  local icon="$ROOT/ios/Taskdesk/Assets.xcassets/AppIcon.appiconset/icon.png"
+  shot 80-share-picker 8 -demoShare "https://example.com/invoice-march" -demoShareFile "$icon"
+  shot 81-share-into-task 10 -demoShare "https://example.com/invoice-march" -demoShareFile "$icon" -demoShareInto demo-remind-done
+}
+if [ "${SHOTS_ONLY:-}" = share ]; then share_shots; kill %1 2>/dev/null || true; exit 0; fi
 if [ "${SHOTS_ONLY:-}" = dark ]; then dark_shots; kill %1 2>/dev/null || true; exit 0; fi
 # SHOTS_ONLY=bots: the Bots section of the list and a Bot's stat tiles.
 bot_shots() {
@@ -412,6 +419,7 @@ if [ "${SHOTS_ONLY:-}" = german ]; then
   shot de-5-settings 8 -demoSettings 1
   shot de-6-behavior 8 -demoSettings 1 -demoBehavior 1
   shot de-7-bot-tiles 10 -demoOpen demo-bot
+  shot de-8-preview-new 10 -demoOpen demo-preview -previewSeenSince 0
   kill %1 2>/dev/null || true; exit 0
 fi
 if [ "${SHOTS_ONLY:-}" = workingchip ]; then
@@ -425,6 +433,7 @@ if [ "${SHOTS_ONLY:-}" = preview ]; then
   shot 81-preview-list 10 -demoOpen demo-preview -demoPreviews 1
   shot 82-preview-page 12 -demoOpen demo-preview -demoPreviews 1 -demoPreviewPage 0
   shot 83-preview-computer 10 -demoOpen demo-preview -demoPreviews 1 -demoPreviewPage 2
+  shot 84-preview-new 10 -demoOpen demo-preview -previewSeenSince 0
   kill %1 2>/dev/null || true; exit 0
 fi
 if [ "${SHOTS_ONLY:-}" = imagerefs ]; then shot 40-image-refs 10 -demoOpen demo-imgref; kill %1 2>/dev/null || true; exit 0; fi
@@ -455,6 +464,8 @@ if full; then shot 48-answered-cards 10 -demoOpen demo-answered; fi
 if full; then shot 49-reply-archive 10 -demoOpen demo-reply; fi
 if full; then shot 2-live-view 16 -demoBrowser https://example.com/; fi
 if full; then shot 4-task-list 8; fi
+# A page the agent opened that was not opened here yet: the Preview button with its dot and the "Open preview" row (#1413).
+if full; then shot 84-preview-new 10 -demoOpen demo-preview -previewSeenSince 0; fi
 # The list while the app cannot reach Taskdesk yet: the note says from when the list on screen is.
 shot 4f-task-list-stale 8 -demoStaleList 1
 # Opening on an old list: shadow rows in its place until the new list is in.
@@ -497,6 +508,7 @@ if full; then cards_shots; fi
 if full; then approval_shots; fi
 if full; then dark_shots; fi
 if full; then bot_shots; fi
+if full; then share_shots; fi
 shot 12-text-ask-sent 12 -demoOpen demo-text -demoDraft "Acme Support" -demoSend 1
 ev demo-text | node -e '
 const ev = JSON.parse(require("fs").readFileSync(0, "utf8"));

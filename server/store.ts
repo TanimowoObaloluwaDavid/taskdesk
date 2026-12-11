@@ -31,7 +31,9 @@ export type Status = 'working' | 'input' | 'archived';
 // Why a task in "Needs input" waits: a question, finished work, a stop, an error or a plain reply.
 export type Pending = 'ask' | 'done' | 'reply' | 'stopped' | 'error' | 'limit' | null;
 
-export type TaskPreview = { url: string; label: string; at: number };
+/** `path`: the file or folder on the server a file preview shows (`ui` open_artifact `path`), so the phone apps can
+ *  open the preview when the person taps that path as a link (#1413). */
+export type TaskPreview = { url: string; label: string; at: number; path?: string };
 
 export type Task = {
   id: string;
@@ -123,6 +125,9 @@ export type Task = {
   relay?: { unit: string; offset: number; pending: string[]; at: number; init?: unknown; run: Record<string, unknown>; engine?: Record<string, unknown>; token?: string } | null;
   /** Taskdesk's notes for the agent's next turn (streams.ts: a part was split off while it was idle). */
   notes?: string[];
+  /** Messages no session read: a turn found no usable Claude account (all at their limit), so none started. The next
+   *  turn (the one after the limit) hands them to the agent first (runner.ts runTurn). `evIds`: their chat events. */
+  unread?: { text: string; evIds: string[] }[];
   lastMode: 'wait' | 'continue';
   turnStartedAt?: number;
   chrome?: boolean;
@@ -239,7 +244,7 @@ export type Subagent = {
 /** `title`: a short name for the job (2-5 words), shown in the app instead of the prompt (`nameJobs` in runner.ts). */
 export type JobTally = { checks: number; runs: number; quiet: number; since: number };
 /** `tally`: checks (gate asked or a due run), runs started and runs that ended quiet, since `since` (bumpTally). */
-export type WorkflowJob = { id: string; cron: string; prompt: string; title?: string; /** one sentence in plain words: what it checks or does (the work list shows it) */ about?: string; /** how its last run ended (worklist.ts jobLast) */ last?: JobLast; tally?: JobTally; nextRunAt: number; lastRunAt?: number | null; gate?: string; fresh?: boolean; model?: string; connectors?: string[]; lastCheckAt?: number | null; skips?: number; failures?: number; paused?: number | null };
+export type WorkflowJob = { id: string; cron: string; prompt: string; title?: string; /** one sentence in plain words: what it checks or does (the work list shows it) */ about?: string; /** how its last run ended (worklist.ts jobLast) */ last?: JobLast; tally?: JobTally; nextRunAt: number; lastRunAt?: number | null; gate?: string; fresh?: boolean; model?: string; connectors?: string[]; /** the time zone its cron runs in (the app's when it was made or edited, cronzone.ts); none: the person's current one */ tz?: string; lastCheckAt?: number | null; skips?: number; failures?: number; paused?: number | null };
 /** A fresh scheduled run in progress (WorkflowJob.fresh): its own session; follow-ups of the run (orchestrator, a
  *  crash retry, a restart) go on in it. The person's next message goes to the task's own session with a handover.
  *  `input`: what changes from run to run (the gate's output, cards still open). It is not in the run's first message,
@@ -1003,7 +1008,8 @@ export function setMailDelivered(taskId: string, eventId: string, delivered: Mai
 }
 
 /** A page the agent showed in the preview: newest first, one entry per address, at most 8. */
-export function addPreview(list: TaskPreview[] | undefined, url: string, label: string, at = Date.now()): TaskPreview[] {
+export function addPreview(list: TaskPreview[] | undefined, url: string, label: string, at = Date.now(), file?: string): TaskPreview[] {
   const old = (list ?? []).find((p) => p.url === url);
-  return [{ url, label: label || old?.label || '', at }, ...(list ?? []).filter((p) => p.url !== url)].slice(0, 8);
+  const where = file ?? old?.path;
+  return [{ url, label: label || old?.label || '', at, ...(where ? { path: where } : {}) }, ...(list ?? []).filter((p) => p.url !== url)].slice(0, 8);
 }

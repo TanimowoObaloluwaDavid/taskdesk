@@ -50,6 +50,22 @@ test('user data: cloud-config writes the env file, bash pipes the installer, bot
   assert.throws(() => c.userData('nope'));
 });
 
+test("user data: the server installs the desktop app's update channel (#1104)", async () => {
+  const t = await c.makeToken();
+  const cloud = c.userData(t, 'cloud', 'beta');
+  assert.match(cloud, new RegExp(`      TASKDESK_CLAIM=${t}\n      TASKDESK_UPDATE_CHANNEL=beta\nruncmd:`));
+  assert.match(c.userData(t, 'bash', 'edge'), new RegExp(`TASKDESK_NETWORK=mesh TASKDESK_UPDATE_CHANNEL=edge TASKDESK_CLAIM=${t} bash`));
+  assert.match(c.oneLine(t, 'stable'), new RegExp(`sudo TASKDESK_NETWORK=mesh TASKDESK_UPDATE_CHANNEL=stable TASKDESK_CLAIM=${t} bash$`));
+  assert.match(c.userData(t, 'cloud', 'trunk'), /TASKDESK_UPDATE_CHANNEL=edge\n/);
+  for (const id of ['hetzner', 'hostinger']) assert.match(c.pasteFor(t, id, 'beta'), /TASKDESK_UPDATE_CHANNEL=beta/);
+  // No channel or an unknown word (the website's /setup page passes none): nothing, the installer's default.
+  for (const ch of [undefined, '', 'nightly; rm -rf /']) {
+    assert.ok(!c.userData(t, 'cloud', ch).includes('TASKDESK_UPDATE_CHANNEL'));
+    assert.ok(!c.userData(t, 'bash', ch).includes('TASKDESK_UPDATE_CHANNEL'));
+    assert.ok(!c.oneLine(t, ch).includes('TASKDESK_UPDATE_CHANNEL'));
+  }
+});
+
 test('the view: waiting, running, failed with the fix of the provider, ready, joined, expired', () => {
   const now = 1_800_000_000_000;
   assert.equal(c.viewOf(null).phase, 'waiting');
@@ -90,11 +106,13 @@ test('every provider has a name and a fix that names all three ports', () => {
   }
 });
 
+const STUN_FP = 'b32c370f';
 test('STUN: a binding request, and the mapped address of the answer', () => {
   const tx = Uint8Array.from({ length: 12 }, (_, i) => i + 1);
   const req = c.stunRequest(tx);
-  assert.equal(req.length, 20);
-  assert.deepEqual([...req.slice(0, 8)], [0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42]);
+  // Tailscale's form (Headscale's STUN answers nothing else): SOFTWARE "tailnode" + FINGERPRINT. The bytes are what
+  // tailscale.com/net/stun.Request makes for this transaction id.
+  assert.equal(Buffer.from(req).toString('hex'), '000100142112a442' + Buffer.from(tx).toString('hex') + '80220008' + Buffer.from('tailnode').toString('hex') + '80280004' + STUN_FP);
   // A success answer with XOR-MAPPED-ADDRESS 192.0.2.7:51000.
   const ans = new Uint8Array(32);
   const dv = new DataView(ans.buffer);
@@ -227,6 +245,20 @@ test('the prompt for an agent: self-contained, the user data whole, no token ask
     if (p.id !== 'other') assert.ok(text.includes(p.name), p.id);
   }
   assert.match(c.agentPrompt('lightsail', 'x'), /3478/);
+});
+
+test('the prompt for any agent: a server I have (the line) or a new one (the user data), no token asked', async () => {
+  const token = await c.makeToken();
+  const text = c.anyPrompt(token, 'beta');
+  assert.ok(text.includes(c.pasteFor(token, 'hostinger', 'beta')), 'the one line for a server the person has');
+  assert.ok(text.includes(c.pasteFor(token, 'other', 'beta').trimEnd()), 'the cloud-config for a new server');
+  assert.match(text, /already have a server/);
+  assert.match(text, /No server yet/);
+  assert.match(text, /443\/tcp, 3478\/udp and 41642\/udp/);
+  assert.match(text, /Never ask me to paste an API token/);
+  assert.match(text, /wait for my OK/);
+  assert.match(text, /bootstrap\.log/);
+  assert.doesNotMatch(text, /DigitalOcean at|at Hetzner/, 'not tied to one provider');
 });
 
 test('tracker: an IP known before the first report (Create my server) is pinned from the start', () => {

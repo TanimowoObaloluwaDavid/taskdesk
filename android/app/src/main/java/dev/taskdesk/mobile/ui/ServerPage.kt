@@ -42,10 +42,10 @@ data class ServerState(val version: VersionInfo? = null, val update: ServerUpdat
 }
 
 /** One load for the Settings row and the page: the version (both modes), and on a server its updates. */
-suspend fun loadServer(api: Api, build: Long = 0): ServerState {
+suspend fun loadServer(api: Api, build: Long = 0, version: String? = null): ServerState {
     val v = runCatching { api.version() }.getOrNull()
     val u = if (v?.mode == "mac") null else runCatching { api.serverUpdate() }.getOrNull()
-    val t = if (build > 0) runCatching { api.track(build) }.getOrNull() else null
+    val t = if (build > 0) runCatching { api.track(build, version) }.getOrNull() else null
     return ServerState(v, u, t)
 }
 
@@ -54,6 +54,9 @@ fun appVersionLabel(context: android.content.Context): String? = runCatching {
     val info = context.packageManager.getPackageInfo(context.packageName, 0)
     ServerInfo.appVersion(info.versionName, appBuild(context).takeIf { it > 0 }?.toString())
 }.getOrNull()
+
+/** This app's versionName (package.json's version). */
+fun appVersionName(context: android.content.Context): String? = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
 
 /** This app's versionCode, the build the server compares with its channels (server/track.ts). */
 fun appBuild(context: android.content.Context): Long = runCatching {
@@ -79,7 +82,7 @@ fun ServerPage(api: Api, pairing: Pairing, me: Me?, offline: Boolean, onDisconne
 
     val context = androidx.compose.ui.platform.LocalContext.current
     val uri = androidx.compose.ui.platform.LocalUriHandler.current
-    suspend fun load() { state = loadServer(api, appBuild(context)) }
+    suspend fun load() { state = loadServer(api, appBuild(context), appVersionName(context)) }
     LaunchedEffect(Unit) { load() }
     // Follow an update while it runs.
     val running = state?.update?.let { it.pending == true || it.state == "updating" || it.state == "waiting" } == true

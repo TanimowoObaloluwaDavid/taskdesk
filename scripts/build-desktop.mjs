@@ -96,21 +96,25 @@ if (args.includes('--fingerprint')) {
   console.log(h.digest('hex').slice(0, 16));
   process.exit(0);
 }
-/** The Go files the helper is built from (its module, the client package and the command), sorted. */
+/** The Go files the helper is built from (its module, the client package and the command, its build tags), sorted. */
 function meshSources() {
-  const out = ['mesh/go.mod', 'mesh/go.sum'];
+  const out = ['mesh/go.mod', 'mesh/go.sum', 'mesh/cmd/taskdesk-net/build-tags'];
   for (const d of ['mesh/meshclient', 'mesh/cmd/taskdesk-net']) {
     for (const f of fs.readdirSync(path.join(root, d)).sort()) if (f.endsWith('.go') && !f.endsWith('_test.go')) out.push(`${d}/${f}`);
   }
   return out;
 }
 
-/** Build taskdesk-net for this platform and `arch` into `dir` (Go from PATH or GO); false when there is no Go. */
+/**
+ * Build taskdesk-net for this platform and `arch` into `dir` (Go from PATH or GO); false when there is no Go. With the
+ * tags of mesh/cmd/taskdesk-net/build-tags: no socket beyond loopback, so Windows' firewall never asks about it (#1165).
+ */
 function buildNet(dir, arch = process.arch) {
   const go = process.env.GO || 'go';
   if (spawnSync(go, ['version'], { stdio: 'ignore' }).status !== 0) return false;
   const bin = path.join(dir, platform === 'win32' ? 'taskdesk-net.exe' : 'taskdesk-net');
-  const r = spawnSync(go, ['build', '-trimpath', '-ldflags=-s -w', '-o', bin, './cmd/taskdesk-net'], {
+  const tags = fs.readFileSync(path.join(root, 'mesh', 'cmd', 'taskdesk-net', 'build-tags'), 'utf8').trim();
+  const r = spawnSync(go, ['build', '-trimpath', '-tags', tags, '-ldflags=-s -w', '-o', bin, './cmd/taskdesk-net'], {
     cwd: path.join(root, 'mesh'),
     stdio: 'inherit',
     env: { ...process.env, CGO_ENABLED: '0', GOOS: platform === 'win32' ? 'windows' : platform, GOARCH: arch === 'x64' ? 'amd64' : arch },
@@ -291,6 +295,29 @@ if (platform === 'win32') {
       InternalFilename: 'Taskdesk',
     },
   });
+  // The network helper too: a Go binary has no version info, and Windows then shows it as "taskdesk-net" by
+  // "Publisher: Unknown" (Task Manager, a firewall question), whatever its signature says (#1165).
+  const netExe = path.join(app, 'electron', 'taskdesk-net.exe');
+  if (fs.existsSync(netExe)) {
+    await rcedit(netExe, {
+      'file-version': version,
+      'product-version': version,
+      'version-string': {
+        ProductName: 'Taskdesk',
+        FileDescription: 'Taskdesk network',
+        CompanyName: 'Taskdesk',
+        LegalCopyright: `MIT License, Taskdesk contributors`,
+        OriginalFilename: 'taskdesk-net.exe',
+        InternalFilename: 'taskdesk-net',
+      },
+    });
+    // Still a working program after the edit: without its arguments it names what it needs and ends with 1.
+    const r = spawnSync(netExe, [], { encoding: 'utf8', timeout: 20000 });
+    if (r.status !== 1 || !/required/.test(r.stderr || '')) {
+      console.error(`The network helper does not run after its version info was set (exit ${r.status}): ${r.stderr || r.error}`);
+      process.exit(1);
+    }
+  }
 }
 console.log(`Built ${path.relative(root, out)} ${version}, shown as ${shown.version}${build !== null ? ` (build ${build})` : ''} (Electron ${electronVersion})`);
 

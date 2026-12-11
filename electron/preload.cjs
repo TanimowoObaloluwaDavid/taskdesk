@@ -26,6 +26,10 @@ const ONLY_ON = {
   // so the copy cannot work there; Linux Chrome keeps its key elsewhere (the desktop's keyring), not read yet.
   chromeProfiles: ['darwin'],
   useChromeSignIn: ['darwin'],
+  // Apple's built-in speech to text on this computer (applespeech.cjs): only macOS has it.
+  appleSpeech: ['darwin'],
+  setAppleSpeech: ['darwin'],
+  appleSpeechTest: ['darwin'],
 };
 
 const calls = {
@@ -33,6 +37,13 @@ const calls = {
   useChromeSignIn: (dir) => ipcRenderer.invoke('claude-session:import', String(dir)),
   // Start or stop dictation (the mic button in the reply box); the text goes where the cursor is.
   dictate: () => ipcRenderer.invoke('dictation:toggle'),
+  // Settings › Voice: Apple Speech on this Mac ({available, why, locales, on}), and choosing it for this Mac.
+  appleSpeech: () => ipcRenderer.invoke('speech:apple'),
+  setAppleSpeech: (on) => ipcRenderer.invoke('speech:apple-set', on === true),
+  // Settings › Voice › Test: a recording (WAV bytes) through Apple Speech and the clean-up, as dictation does it.
+  appleSpeechTest: (wav) => ipcRenderer.invoke('speech:apple-test', wav instanceof ArrayBuffer ? wav : new ArrayBuffer(0)),
+  // Settings › Voice › Microphone: the order this computer's dictation uses (labels).
+  setMics: (order) => ipcRenderer.invoke('speech:mics', Array.isArray(order) ? order.map(String) : []),
   // The first-start permissions screen: Taskdesk's own macOS permissions, and ask for one (prompt or System Settings pane).
   permissions: () => ipcRenderer.invoke('permissions:status'),
   askPermission: (kind) => ipcRenderer.invoke('permissions:ask', String(kind)),
@@ -44,6 +55,14 @@ const calls = {
   // will show a notice; Windows and Linux have it already and answer false).
   startAtLogin: () => ipcRenderer.invoke('app:start-at-login'),
   ...updateProgress,
+  // The app's own update, downloaded in the background and applied at the next start: { version } or null, and every
+  // change (main.cjs 'update:app-state'). The page shows it is ready; Update Now (⇧U) restarts into it.
+  appUpdate: () => ipcRenderer.invoke('update:app-state'),
+  onAppUpdate: (cb) => {
+    const on = (_e, u) => cb(u);
+    ipcRenderer.on('update:app-state', on);
+    return () => ipcRenderer.removeListener('update:app-state', on);
+  },
   // This app's version as a person reads it: { version, build, label } ("0.3.3 (build 195)", appversion.cjs).
   appVersion: () => ipcRenderer.invoke('app:version'),
   // The channel this app updates on (stable, beta, edge) and its switch. The page keeps it equal to the server's (web/App.tsx).
@@ -79,6 +98,17 @@ const calls = {
   // Approval cards: open the passkey page of another site in a small window, and close it after the approval.
   openApproval: (url) => ipcRenderer.invoke('approval:open', String(url)),
   closeApproval: (url) => ipcRenderer.invoke('approval:close', String(url)),
+  // A connector's sign-in on a server's Taskdesk network: this app receives the provider's answer on 127.0.0.1 and hands
+  // it to the server (oauthcallback.cjs). Start answers { redirect } or null (not on the network); Expect names the
+  // sign-in the server started (its authorize address) so only that answer counts.
+  oauthCallbackStart: (name) => ipcRenderer.invoke('oauth-callback:start', String(name)),
+  oauthCallbackExpect: (url) => ipcRenderer.invoke('oauth-callback:expect', String(url)),
+  oauthCallbackCancel: () => ipcRenderer.invoke('oauth-callback:cancel'),
+  onOAuthCallbackDone: (cb) => {
+    const on = (_e, r) => cb(r);
+    ipcRenderer.on('oauth-callback:done', on);
+    return () => ipcRenderer.removeListener('oauth-callback:done', on);
+  },
   // The page's language (web/i18n.ts, at start and on every change): the app's menus and dialogs follow it (i18n.cjs).
   setLanguage: (lang) => ipcRenderer.send('app:lang', String(lang)),
 };

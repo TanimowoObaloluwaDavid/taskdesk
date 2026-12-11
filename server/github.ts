@@ -10,7 +10,8 @@ import { cleanEnv } from './env.ts';
 import type { Person } from './people.ts';
 import { runAs } from './runas.ts';
 import { isServer } from './mode.ts';
-import { kitText } from './kit.ts';
+import { kitJson, kitText } from './kit.ts';
+import { INSTALL_URL, appFor, appProblem, installUrl, loadToken, setApp } from '../kit/lib/github.mjs';
 import { isMultiplayer, listPeople } from './people.ts';
 
 /** Where the kit is (its `taskdesk` command): on a server the copy every person can run, else this checkout's. */
@@ -25,8 +26,37 @@ export const kitDir = () => (isServer() ? '/opt/taskdesk/kit' : path.resolve(pat
 export const ghLoginCommand = () => `'${kitDir()}/bin/taskdesk' github login`;
 /** The same for an agent's card: `taskdesk` is on the PATH of every session. */
 export const GH_LOGIN_CARD = 'taskdesk github login';
-/** Where the person changes which repositories Taskdesk may use. */
-export const GH_REPOS_URL = 'https://github.com/apps/taskdesk-agents/installations/new';
+/** Where the person changes which repositories Taskdesk may use, with Taskdesk Agents (the default app; a person's own
+ *  app has its own page, `githubApp().installUrl`). */
+export const GH_REPOS_URL = INSTALL_URL;
+
+/** The GitHub App a person's sign-in uses: Taskdesk Agents, or their own (`taskdesk github app`, kit/lib/github.mjs). */
+export type GithubApp = { slug: string; clientId: string; own: boolean; installUrl: string; signedIn: boolean; changed?: boolean; signedOut?: boolean };
+
+/** The person's GitHub App, read by the kit as the person (multiplayer) or in process (one person: the same files). */
+export async function githubApp(person: Person | undefined): Promise<GithubApp> {
+  if (person) return (await kitJson(person, ['github', 'app'])) as GithubApp;
+  const app = appFor();
+  return { slug: app.slug, clientId: app.clientId, own: app.own, installUrl: installUrl(app), signedIn: !!loadToken() };
+}
+
+/** Sets the person's own GitHub App (`null`: back to Taskdesk Agents). Another app than the token's signs the person
+ *  out (the kit drops the token; a refresh token never goes to another client ID). Throws with the kit's words for a
+ *  slug or client ID that is not valid. */
+export async function setGithubApp(person: Person | undefined, app: { slug: string; clientId: string } | null): Promise<GithubApp> {
+  let out: GithubApp;
+  if (person) {
+    out = (await kitJson(person, app ? ['github', 'app', 'set', '--slug', app.slug, '--client-id', app.clientId] : ['github', 'app', 'reset'])) as GithubApp;
+  } else {
+    const r = setApp(app);
+    out = { slug: r.app.slug, clientId: r.app.clientId, own: r.app.own, installUrl: installUrl(r.app), signedIn: !!loadToken(), changed: r.changed, signedOut: r.signedOut };
+  }
+  forgetGithubLogin(person);
+  return out;
+}
+
+/** Why a slug or client ID is not valid, or null (the kit's own check, so the web and the kit say the same). */
+export const githubAppProblem = (app: { slug?: unknown; clientId?: unknown }): string | null => appProblem(app);
 
 /** The login name from `gh api user --jq .login` output; null for anything that is not one. */
 export function parseLogin(out: string): string | null {

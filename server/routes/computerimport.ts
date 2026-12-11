@@ -1,6 +1,8 @@
 // Import from your computer (server/computerimport.ts is the design and the pure part). Server only.
 //   GET  /api/import-computer         { available, computer: { id, name, platform, online } | null, scan, result }
-//   POST /api/import-computer/scan    { mac? }: reads what the paired computer has (names and counts) → { computer, at, parts }
+//   POST /api/import-computer/scan    { mac?, passwords? }: reads what the paired computer has (names and counts) → { computer, at, parts };
+//                                     `passwords: true` also looks for a password export in Downloads, Desktop and Documents
+//                                     (on a Mac only then: macOS asks for each folder; the list says so before the click)
 //   POST /api/import-computer/run     { parts, passwords?: { path, vault }, mac? }: imports the ticked parts → { results, summary }
 //   POST /api/import-computer/open    opens the list (Settings › Import from your computer) in the person's open windows;
 //                                     agents may call this one (the setup agent's `import` item), it imports nothing
@@ -23,7 +25,7 @@ import { overviewOf, importItems } from '../pwstore.ts';
 import { parseImport } from '../pwimport.ts';
 import { readMacFile } from './passwords.ts';
 import { applyAction, loadStored, saveStored } from '../setupitems.ts';
-import { IMPORTABLE, SCAN_PS, SCAN_SH, collectScript, isPartId, kitInput, parseCollect, parseScan, partsOf, resultsOf, runKitAs, summaryOf, type FoundPart, type HereState, type PartId, type PartResult, type RawScan } from '../computerimport.ts';
+import { IMPORTABLE, SCAN_PS, collectScript, isPartId, kitInput, looksForPasswords, parseCollect, parseScan, partsOf, scanSh, resultsOf, runKitAs, summaryOf, type FoundPart, type HereState, type PartId, type PartResult, type RawScan } from '../computerimport.ts';
 import type { ComputerPlatform } from '../../web/device.ts';
 
 /** The task id the computer's log and the Mac guard see for these reads (no task: the person's own click). */
@@ -87,17 +89,20 @@ async function hereState(ctx: Ctx, person: string | null, platform: ComputerPlat
   return { platform, model, github, vaults, memory: memoryMode(person) !== 'off' };
 }
 
-async function scan(ctx: Ctx, person: string | null, mac?: unknown): Promise<Scanned> {
+async function scan(ctx: Ctx, person: string | null, mac?: unknown, passwords = false): Promise<Scanned> {
   const computer = computerOf(person, mac);
   if (!computer) throw new Error('No computer is paired yet. Open the desktop app on it (Mac, Windows or Linux), then trust it in Settings › Your computer (⇧D).');
   if (!computer.online) throw new Error(`${computer.name} is not connected: open the desktop app on it.`);
+  // A Mac's Downloads, Desktop and Documents: only after the person's "Look for an export file" (or a look before).
+  const before = scans.get(keyOf(person));
+  const lookPw = looksForPasswords(computer.platform, passwords || (before?.computer.id === computer.id && before.raw.pwLooked));
   let out: string;
   if (computer.platform === 'windows') {
     const r = await runOnMac(person, TASK, { command: SCAN_PS, timeoutMs: 120_000, mac: computer.id }, BY);
     if (r.exitCode === null && !r.output) throw new Error(`Could not read ${computer.name}: ${reason(r)}`);
     out = r.output;
   } else {
-    const r = await shOnComputer(person, computer.id, SCAN_SH, 'Import from your computer: what is there (names only)', 180_000, 4 << 20);
+    const r = await shOnComputer(person, computer.id, scanSh(lookPw), lookPw ? 'Import from your computer: what is there, and a password export in Downloads, Desktop, Documents (names only)' : 'Import from your computer: what is there (names only)', 180_000, 4 << 20);
     if (r.code !== 0) throw new Error(`Could not read ${computer.name}: ${reason(r)}`);
     out = r.out;
   }
@@ -201,7 +206,7 @@ export function register(router: Router) {
       }
       if (parts.length === 3 && parts[2] === 'scan' && method === 'POST') {
         const body = await readBody(req);
-        return json(res, 200, view(await scan(ctx, person, body.mac)));
+        return json(res, 200, view(await scan(ctx, person, body.mac, body.passwords === true)));
       }
       if (parts.length === 3 && parts[2] === 'run' && method === 'POST') {
         const body = await readBody(req);

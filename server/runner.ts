@@ -31,12 +31,13 @@ import { uploadCopyName, uploadPaths } from './uploadpaths.ts';
 import { isAgentCommand, shownCommands, type SessionCommand } from '../web/slash.ts';
 import { type AskEv, answerNote, cardBeforeAnswer, closedNote, asksQuestion, leftNote, stateBefore } from './asks.ts';
 import { asPerson, currentPerson, getSettings, useMacOf, userName } from './settings.ts';
+import { jobZone, nextCron } from './cronzone.ts';
 import { RANK_MAX, RANK_SYSTEM, rankPatches, rankPrompt, readRank } from './rank.ts';
 import { viewOf } from '../web/view.ts';
 import { isPriority } from '../web/priority.ts';
 import { getPerson, isMultiplayer, type Person } from './people.ts';
-import { chainParent, sessionGrepScript, uuidNeedle } from './sessionfile.ts';
-import { claudeSpawnerFor, engineRelay, freeUnit, runAs, stopRunAs, unitForTask, withRefusal, wrapperExit, wrapperHasEngineRelay, wrapperHasRelay, wrapperRefusal, type RelayStart } from './runas.ts';
+import { CONFIG_DIR, chainParent, placeConfigDir, sessionGrepScript, uuidNeedle } from './sessionfile.ts';
+import { claudeSpawnerFor, engineRelay, freeUnit, runAs, stopRunAs, tmpKeyForTask, unitForTask, withRefusal, wrapperExit, wrapperHasEngineRelay, wrapperHasRelay, wrapperRefusal, type RelayStart } from './runas.ts';
 import type { RelayChild } from './relaychild.ts';
 import { ownerName, taskdeskTools } from './tools.ts';
 import { toolCallsOf } from './toolcalls.ts';
@@ -44,7 +45,8 @@ import { PER_SESSION, personAllServers, personNamedServers, personSessionMcp, pi
 import { proxyServer } from './mcpproxy.ts';
 import { cardTexts, echoesCard } from './cardecho.ts';
 import { computerCua, computerPlatform, execOnMac, liveComputerPlatform, macAwayFor, macGraceMs, macCanSpawn, macConnected, macStatus, onMacReady } from './macchannel.ts';
-import { CUA_CONNECTORS, CUA_OFF_TOOLS, CUA_SERVER_NAMES } from './computercua.ts';
+import { CUA_CONNECTORS, CUA_OFF_TOOLS, CUA_SERVER_NAMES, localCuaReady } from './computercua.ts';
+import { cuaPermissions } from './macperms.ts';
 import { computerUseOn } from '../web/features.ts';
 import { claudeRun } from '../web/modeloptions.ts';
 import { CLOSE_WAIT_MS, clearClosing, closingNote, closingNow, continueNote, markClosing, parseWips, touchedOf, wipAllScript, wipLines, type WipAt } from './closing.ts';
@@ -52,9 +54,9 @@ import { browserExpected, browserFor, browserReady, macOnline, onHandBack, profi
 import { MCP_TOKEN_HEADER, issuedMcpToken, mcpTokenFor, personHome, restoreMcpToken } from './authz.ts';
 import { afterTurnHandover } from './handover.ts';
 import { taskVaults } from './vaultmcp.ts';
-import { accountProblemHit, accountReadyFor, claudeRoomFor, accountWorked, checkCappedAccounts, claudeConfigured, claudeLogin, loginFor, placeClaudeToken, sharedLogin, placeGhToken, serverAccountReady, serverLimitHit, serverTokenRejected } from './accounts.ts';
+import { accountProblemHit, accountReadyFor, claudeRoomFor, accountWorked, checkCappedAccounts, claudeConfigured, claudeLogin, hasClaudeAccount, loginFor, placeClaudeToken, sharedLogin, placeGhToken, serverAccountReady, serverLimitHit, serverTokenRejected } from './accounts.ts';
 import { AUTH_ERROR, accountProblem, autoSwitchOn } from './serveraccounts.ts';
-import { loginFailure } from './loginfail.ts';
+import { NO_MODEL_TEXT, loginFailure } from './loginfail.ts';
 import { caps, hubName, isServer } from './mode.ts';
 import { boxFor, incognitoAvailable, INCOGNITO_CONTINUE, INCOGNITO_HOME, INCOGNITO_ONLY_HERE, INCOGNITO_UPLOADS } from './incognito.ts';
 import { privateMacServers, privateMode, privateServers, privateSettings } from './private.ts';
@@ -69,7 +71,7 @@ import { LoopHttpError, askOnce, runLoop, type ExternalTool, type LoopOptions, t
 import { loopFunctionName, loopEndpoint, loopInstructions, loopWindow, LOOP_NOTE, loopIntro } from './loopturn.ts';
 import { loopGuard } from './loophooks.ts';
 import { limitIsAccountWide, noteRateLimit } from './accounts.ts';
-import { MAC, type Place, type PlaceSecrets, fetchFiles, getPlace, isMacPlace, isRemote, prepareFolder, remoteCwd, remoteHome, remoteSpawner, syncMemory, syncMirror } from './places.ts';
+import { MAC, MIRROR, type Place, type PlaceSecrets, fetchFiles, getPlace, isMacPlace, isRemote, prepareFolder, remoteCwd, remoteHome, remoteSpawner, sshRun, syncMemory, syncMirror } from './places.ts';
 import { MAC_PLACE, macCwd, macPlace, macSpawner, prepareMacFolder, sendUploadsToMac } from './macplace.ts';
 import { busyReason, decide, macRoom, placementDeps, serverNeed, startLoadSampler, waitText, type Decision as PlaceDecision } from './placement.ts';
 import { Codex, type ThreadEvent, type ThreadOptions } from '@openai/codex-sdk';
@@ -98,7 +100,7 @@ import {
   syncAsking,
   updateTask,
 } from './store.ts';
-import { joinVoice, retriedForAgent, retryVoice, voiceForAgent, voiceGate, voiceMeta } from './voice.ts';
+import { STOPPED, cancelVoice, joinVoice, retriedForAgent, retryVoice, taskVoiceFiles, voiceForAgent, voiceGate, voiceMeta } from './voice.ts';
 import { approvedNote, checkApprovals, POLL_MS, type ApprovalDeps } from './approval.ts';
 import { resolveClaude } from './claudebin.ts';
 import { heavyHooks, heavyInput, heavyOn, heavyPoll } from './heavy.ts';
@@ -112,6 +114,8 @@ const JUDGE_TIMEOUT_MS = Number(process.env.TASKDESK_JUDGE_TIMEOUT_MS) || 3 * 60
 const judging = new Map<string, AbortController>();
 /** When the person last pressed Stop on a task: an orchestrator decision from before it is dropped. */
 const stoppedAt = new Map<string, number>();
+/** The task was stopped after `at`: a voice message (or one waiting behind it) sent before that is not read by a session. */
+const stoppedSince = (taskId: string, at: number) => (stoppedAt.get(taskId) ?? 0) > at;
 /** Who stopped a task (activity.ts), for its "Stopped" row. */
 const stoppedBy = new Map<string, ActBy>();
 
@@ -121,6 +125,8 @@ type TurnOutcome = {
   ask: Extract<ChatEvent, { kind: 'ask' }> | null;
   done: Extract<ChatEvent, { kind: 'done' }> | null;
   lastText: string;
+  /** Texts this turn already said that a later message must not repeat (a done card held back by questionOnlyDone). */
+  said?: string[];
   error: string | null;
   aborted: boolean;
   /** Codex reported a 401 (signed out) in its event stream: its stderr then holds only transport errors. */
@@ -762,6 +768,9 @@ type Run = {
   engine?: { snap: () => EngineSnap | null };
   /** The drain is letting go of this session (detach): it goes on in its relay and here after the restart. */
   detaching?: boolean;
+  /** The turn's own message for the agent (with the messages no session read before it), without the cards still
+   *  open: kept for the next turn when this one never started a session (`unreadTurn`). */
+  first?: Pushed;
   /** When readSession last got a message (the detach waits until the SDK has handed on what it read). */
   lastMsgAt?: number;
   /** Claude Code's last word on a message it did not take (`system/informational` with `prompt_submit_outcome`). */
@@ -1079,14 +1088,24 @@ export async function send(taskId: string, text: string, mode: Mode, by: UserBy 
       text = joinVoice(typed, r.text);
       patchEvent(taskId, ev.id, { text, voice: voiceMeta(opts.voice, r) });
       forAgent = voiceForAgent(typed, r, opts.voice.id);
-      // Nothing was said and nothing typed: nothing for the agent.
-      if (!forAgent.trim()) {
-        if (!running.has(taskId) && getTask(taskId)?.status === 'working' && !getTask(taskId)?.busy) updateTask(taskId, was);
-        return;
-      }
     }
     task = getTask(taskId);
     if (!task) return;
+    // Stopped while it was transcribed or waited (`stop` ended the transcription, STOPPED): like the messages a stop
+    // leaves unread in a turn, no session reads it (the chat keeps it; Transcribe again sends it). A task still
+    // Working for it stops now.
+    if (stoppedSince(taskId, ev.at)) {
+      if (!running.has(taskId) && task.status === 'working' && !task.busy) {
+        stoppedRow(taskId);
+        updateTask(taskId, { status: 'input', pending: 'stopped' });
+      }
+      return;
+    }
+    // Nothing was said and nothing typed: nothing for the agent.
+    if (!forAgent.trim()) {
+      if (!running.has(taskId) && task.status === 'working' && !task.busy) updateTask(taskId, was);
+      return;
+    }
     return deliver(task, ev, text, forAgent, mode, by, askId, from, opts);
   }
   const from = by === 'person' && isMultiplayer() ? (opts.person ?? currentPerson()) : null;
@@ -1110,6 +1129,17 @@ async function resumeVoice(taskId: string, ev: Extract<ChatEvent, { kind: 'user'
   return deliver(task, ev, text, forAgent, ev.mode, ev.by, undefined, ev.person ?? null, {});
 }
 
+/** Cancel on a voice message that is still transcribing (#1238): the engine stops, the bubble turns failed and the
+ *  agent gets the audio's path as after any failed transcription (the waiting `send`, `resumeVoice` or
+ *  `retryVoiceMessage` delivers it), and the messages sent after it go on. Returns an error, or null. */
+export function cancelVoiceMessage(taskId: string, evId: string): string | null {
+  const ev = getEvents(taskId).find((e) => e.id === evId);
+  if (!ev || ev.kind !== 'user' || !ev.voice) return 'No such voice message in this task.';
+  if (ev.voice.state !== 'pending') return 'This voice message is not being transcribed.';
+  if (!cancelVoice(ev.voice.id)) return 'This voice message is not being transcribed.';
+  return null;
+}
+
 /** "Transcribe again" on a voice message whose transcription failed (or heard nothing): the bubble shows
  *  "Transcribing…" again, the saved recording is transcribed once more, and the agent gets the text when it is ready.
  *  Messages sent meanwhile wait for it (voiceGate), as after a new voice message. Returns an error, or null. */
@@ -1122,9 +1152,11 @@ export function retryVoiceMessage(taskId: string, evId: string): string | null {
   // The text of a failed or empty voice message is only the typed part; the agent read something of it when the
   // transcription failed (the note with the audio's path) or when text was typed with it.
   const typed = ev.text;
-  const told = v.state === 'failed' || !!typed.trim();
+  // A message the task's Stop ended (STOPPED) reached no session, not even its typed part.
+  const told = v.error === STOPPED ? false : v.state === 'failed' || !!typed.trim();
   patchEvent(taskId, ev.id, { voice: voiceMeta(v) });
   const gate = voiceGate(taskId, v.id);
+  const asked = Date.now();
   void (async () => {
     await gate.before;
     const r = await gate.result!;
@@ -1132,7 +1164,7 @@ export function retryVoiceMessage(taskId: string, evId: string): string | null {
     patchEvent(taskId, ev.id, { text, voice: voiceMeta(v, r) });
     const task = getTask(taskId);
     const forAgent = task?.incognito ? (r.state === 'done' ? r.text.trim() : '') : retriedForAgent(typed, r, v.id, told);
-    if (!task || !forAgent || task.status === 'archived') return;
+    if (!task || !forAgent || task.status === 'archived' || stoppedSince(taskId, asked)) return;
     // As Taskdesk's own message, linked to no chat row: the person's message keeps its place (rewind, fork) and
     // answers no card a second time.
     await deliver(task, ev, text, forAgent, ev.mode, 'system', undefined, null, { unlinked: true });
@@ -1372,7 +1404,11 @@ async function runTurn(task0: Task, text: string, mode: Mode, by: UserBy, askId?
   const open = !command && (answers || (by === 'system' && !text.includes(STILL_OPEN))) ? stillOpen(task.id) : '';
   // The person's Mac has been away longer than the grace: the turn runs on the server (the handover below).
   if (failOverAllowed(task) && !macConnected(task.owner ?? null) && macFailoverIn(macAwayFor(task.owner ?? null)) === 0) task = moveToServer(task.id) ?? task;
-  let message = task.incognito ? text : text + note + open + kept.map((n) => `\n\n${n}`).join('');
+  const keptText = kept.map((n) => `\n\n${n}`).join('');
+  let message = task.incognito ? text : text + note + open + keptText;
+  // What the agent reads of this turn without the cards still open (those are told again in every turn): kept when no
+  // session starts (`unreadTurn`).
+  let own = task.incognito ? text : text + note + keptText;
   const provider = getProvider(task.provider);
   const removed = !!task.provider && provider.id !== task.provider;
   // Fresh scheduled runs (WorkflowJob.fresh): the run and its own follow-ups go on in the run's session. The person
@@ -1394,6 +1430,17 @@ async function runTurn(task0: Task, text: string, mode: Mode, by: UserBy, askId?
     task = { ...task, sessionId: fr.sessionId, lastUuid: fr.lastUuid, resumeAt: null, ...(fr.model && provider.kind === 'claude' ? { model: fr.model } : {}) };
   } else {
     if (runModel && provider.kind === 'claude') task = { ...task, model: runModel };
+    // Messages no session read (a turn that found no usable account, `unreadTurn`): the agent reads them first, e.g. the
+    // person's answer to a card while every account was at its limit, before "Continue where you stopped".
+    const unread = command || explain ? [] : (getTask(task.id)?.unread ?? []);
+    if (unread.length) {
+      updateTask(task.id, { unread: [] });
+      const first = unread.map((u) => u.text).join('\n\n');
+      message = `${first}\n\n${message}`;
+      own = `${first}\n\n${own}`;
+      evIds = [...unread.flatMap((u) => u.evIds), ...evIds];
+    }
+    if (!command && !explain) run.first = { text: own, evIds };
     const since = getTask(task.id)?.freshSince;
     if (since && !task.incognito) {
       updateTask(task.id, { freshSince: null });
@@ -1519,6 +1566,15 @@ function taskOwner(task: Pick<Task, 'id' | 'owner'>): Person {
 /** The error of a turn that found no usable Claude account: the task waits like at a usage limit (afterTurn). */
 const NO_ACCOUNT = 'has no Claude account Taskdesk can use (⇧A).';
 
+/** The turn ended before any session started because no account was usable: the agent read none of its messages. */
+const unreadTurn = (outcome: TurnOutcome) => !outcome.aborted && !!outcome.error?.endsWith(NO_ACCOUNT);
+
+/** Messages no session read: the next turn of the task hands them to the agent before its own message (runTurn). */
+function keepUnread(taskId: string, msgs: Pushed[]) {
+  const add = msgs.filter((m) => m.text.trim());
+  if (add.length) updateTask(taskId, { unread: [...(getTask(taskId)?.unread ?? []), ...add] });
+}
+
 /** The login of a turn as env (single-user: into the session's env as today) and the account id. */
 async function turnLogin(owner: Person | null, task: Task): Promise<{ env: Record<string, string>; account: string | null }> {
   // A private session on the Mac: an account of the Taskdesk server first (privatelogin.ts), else the Mac's own login.
@@ -1586,15 +1642,15 @@ function uploadsForSession(task: Task, place: Place, owner: Person | null, messa
 }
 
 /**
- * Multiplayer: files dropped into a message live in the service's uploads folder, which the owner's user cannot
- * read. Copies each one the message names into the owner's ~/tmp/taskdesk-uploads (through the wrapper, as them)
- * and points the message there. A file that cannot be copied keeps its path (the agent then says it cannot read it).
+ * Multiplayer: files dropped into a message live in the service's uploads folder (voice recordings in its voice
+ * folder), which the owner's user cannot read. Copies each one the message names into the owner's
+ * ~/tmp/taskdesk-uploads (through the wrapper, as them) and points the message there. A file that cannot be copied keeps its path (the agent then says it cannot read it).
  */
 async function shareUploads(owner: Person, cwd: string, taskId: string, message: string, incognito = false): Promise<string> {
   const root = path.join(DATA_DIR, 'uploads') + path.sep;
   const isFile = (p: string) => { const real = path.resolve(p); return real.startsWith(root) && !!fs.statSync(real, { throwIfNoEntry: false })?.isFile(); };
   let out = message;
-  for (const from of uploadPaths(message, root, isFile)) {
+  for (const from of [...uploadPaths(message, root, isFile), ...taskVoiceFiles(message, taskId)]) {
     const real = path.resolve(from);
     const name = uploadCopyName(real);
     // runAs throws on a bad person or folder: then the file keeps its path, as for a failed copy.
@@ -1686,7 +1742,12 @@ async function taskServers(task: Task, run: Run, owner: Person | null, remote: b
   }
   // Computer use turned off (Settings › Features, the first-start question): no Cua Driver, so nothing asks the computer
   // for its permissions (CUA_OFF_TOOLS also keeps a session that reads its own connector list away from it).
-  if (!computerUseOn(getSettings(owner?.id ?? null).features)) {
+  // A Mac's own service: this Mac's Cua Driver only once both its permissions are on. A session that starts it without
+  // them starts its daemon, which opens Cua Driver's setup window and the macOS Accessibility prompt, and again after
+  // each kill or "Deny" (#1373). The permissions screen, the setup chat or `cua-driver permissions grant` asks for them.
+  const on = computerUseOn(getSettings(owner?.id ?? null).features);
+  const localCua = on && !isServer() && process.platform === 'darwin' && CUA_SERVER_NAMES.some((n) => n in servers || !!mcp.servers?.[n]);
+  if (!on || (localCua && !localCuaReady({ on, perms: await cuaPermissions().catch(() => null) }))) {
     for (const name of CUA_SERVER_NAMES) {
       delete servers[name];
       if (mcp.servers) delete mcp.servers[name];
@@ -2111,7 +2172,7 @@ function codexAppServer(task: Task, provider: Provider, operation = 'context') {
   const key = readKeyFor(provider.key, owner?.id ?? null);
   const credentials: Record<string, string> = key ? { CODEX_API_KEY: key } : {};
   return owner
-    ? runAs(owner, 'codex', args, { cwd: task.cwd, unit: unitForTask(`${operation}-${task.id}`), secrets: credentials })
+    ? runAs(owner, 'codex', args, { cwd: task.cwd, unit: unitForTask(`${operation}-${task.id}`), secrets: credentials, tmp: tmpKeyForTask(task.id) })
     : spawn(bin, args, { cwd: task.cwd, env: { ...codexEnv(!key), ...credentials }, stdio: ['pipe', 'pipe', 'pipe'] });
 }
 
@@ -2455,7 +2516,7 @@ function handleCodexEvent(taskId: string, provider: Provider, e: ThreadEvent, ou
       // Codex sometimes sends the same message twice in one turn (two items, same text): show it once. After ask_user
       // or report_done it often says the card again (its question, the done summary in other words): the card shows
       // that already (cardecho.ts). A message with new content after a card still shows.
-      if (done && item.text.trim() && item.text.trim() !== outcome.lastText.trim() && !echoesCard(item.text, cardTexts(outcome.ask, outcome.done))) {
+      if (done && item.text.trim() && item.text.trim() !== outcome.lastText.trim() && !echoesCard(item.text, [...cardTexts(outcome.ask, outcome.done), ...(outcome.said ?? [])])) {
         addEvent(taskId, { kind: 'assistant', text: item.text });
         outcome.lastText = item.text;
       }
@@ -3061,6 +3122,11 @@ function handleMessage(taskId: string, m: SDKMessage, run: Run, toolEvents: Map<
     for (const block of m.message.content) {
       if (block.type === 'text' && block.text.trim()) {
         broadcast({ type: 'delta-clear', taskId });
+        // After a card of this turn (ask_user, report_done, or a done card held back by questionOnlyDone) the agent
+        // often says it again: the same text as its last message, or the card's text (cardecho.ts). The chat shows
+        // that already (#1181). A message with new content after a card still shows.
+        const said = [...cardTexts(outcome.ask, outcome.done), ...(outcome.said ?? [])];
+        if (said.length && (block.text.trim() === outcome.lastText.trim() || echoesCard(block.text, said))) continue;
         addEvent(taskId, { kind: 'assistant', text: block.text });
         outcome.lastText = block.text;
       } else if (block.type === 'tool_use') {
@@ -3233,6 +3299,9 @@ async function settleTurn(taskId: string, run: Run) {
   // After "Send now" only the messages sent now start the turn; the ones queued after them stay queued in it.
   const pending = sentNow && !outcome.aborted ? [...run.inbox.late] : run.inbox.left();
   const queuedLater = sentNow && !outcome.aborted ? [...run.inbox.held, ...run.inbox.unread.values()] : [];
+  // No session started (no usable account): the agent read nothing of this turn. Its message and the ones that came
+  // meanwhile wait for the turn that goes on after the limit (runTurn reads them first), never only in the chat.
+  if (unreadTurn(outcome)) keepUnread(taskId, [...(run.first ? [run.first] : []), ...pending]);
   if (pending.length && (outcome.aborted || outcome.error)) run.inbox.settle();
   // A rewind point the CLI could not go on from (not in the session any more): the next turn goes on from the end.
   if (outcome.error && getTask(taskId)?.resumeAt) {
@@ -3368,10 +3437,14 @@ async function settleTurn(taskId: string, run: Run) {
   // Multiplayer: no account of the owner was usable when the turn started (all limited or broken). Treat it like a
   // Claude limit so the task moves to another ready subscription right away (and back to Claude later);
   // without a ready fallback it waits in pending: 'limit' and resumes as soon as a Claude account works again.
+  // The owner has no Claude account at all (a fresh server, tour skipped): "no model connected", never a usage limit
+  // (#1336).
+  let noAccount = false;
   if (onServerClaude && isMultiplayer() && !outcome.limit && outcome.error?.endsWith(NO_ACCOUNT)) {
     crashTries.delete(taskId);
     accountHandled = true;
-    outcome.limit = { text: 'No Claude account is usable right now (all limited, past their usage cap or broken).', resetsAt: null };
+    noAccount = !hasClaudeAccount(task.owner ?? null);
+    outcome.limit = { text: noAccount ? NO_MODEL_TEXT : 'No Claude account is usable right now (all limited, past their usage cap or broken).', resetsAt: null };
     outcome.error = null;
   }
   if (outcome.limit) {
@@ -3408,8 +3481,9 @@ async function settleTurn(taskId: string, run: Run) {
         return;
       }
     }
-    addEvent(taskId, { kind: 'status', text: `${outcome.limit.text} Switch the account or provider (⇧A) to go on.` });
-    updateTask(taskId, { status: 'input', pending: 'limit', limitResetsAt: outcome.limit.resetsAt, limitLogin: loginFailed && !failure?.noModel, limitNoModel: !!failure?.noModel });
+    const noModel = noAccount || !!failure?.noModel;
+    addEvent(taskId, { kind: 'status', text: noModel ? outcome.limit.text : `${outcome.limit.text} Switch the account or provider (⇧A) to go on.` });
+    updateTask(taskId, { status: 'input', pending: 'limit', limitResetsAt: outcome.limit.resetsAt, limitLogin: loginFailed && !noModel, limitNoModel: noModel });
     run.keepFresh = true;
     if (onServerClaude && !outcome.limit.partial) resumeOnServerAccount();
     return;
@@ -3974,6 +4048,9 @@ export function stop(taskId: string, by?: ActBy) {
   else stoppedBy.delete(taskId);
   // After a turn the orchestrator may be deciding (no run then): the stop ends it and afterTurn respects it.
   stoppedAt.set(taskId, Date.now());
+  // A voice message still transcribing (#1301): its transcription ends now (the engine stops, as with Cancel), and
+  // `send` hands it to no session (stoppedSince); the bubble says Stopped and offers Transcribe again.
+  for (const e of getEvents(taskId)) if (e.kind === 'user' && e.voice?.state === 'pending') cancelVoice(e.voice.id, STOPPED);
   judging.get(taskId)?.abort();
   const run = running.get(taskId);
   if (!run) return;
@@ -4062,20 +4139,38 @@ async function withSession<T>(task: Task, fn: (q: ReturnType<typeof query>) => P
   }
 }
 
-/** The entry before a message in the session. Local sessions: from the session file (it is the truth: a stopped turn,
- *  a compaction or a message folded into a running turn all show there). Else from what the chat event recorded.
- *  null: the message started the session. undefined: not known. */
+/** The parent of a person's message as Claude Code wrote it in the session file, where the session runs. undefined:
+ *  not found (the file or the place is not reachable, or the entry is not there). Never null (a chain start): the
+ *  caller then keeps what it noted, which knows about compactions. */
+async function parentFromSessionFile(task: Task, place: Place, ev: UserEv): Promise<string | undefined> {
+  const needle = ev.uuid ? uuidNeedle(ev.uuid) : null;
+  const remote = isRemote(place);
+  const script = needle ? sessionGrepScript(task.sessionId!, needle, remote ? placeConfigDir(MIRROR) : CONFIG_DIR) : null;
+  if (!script) return undefined;
+  let out = '';
+  if (remote) out = (await sshRun(place, script, 20_000).catch(() => null))?.out ?? '';
+  else if (isMacPlace(place)) {
+    const person = isMultiplayer() ? (taskOwner(task)?.id ?? null) : null;
+    const r = await execOnMac(person, { script, cwd: '~', taskId: task.id, label: 'find the rewind point', timeoutMs: 20_000, maxBytes: 8 << 20 }).catch(() => null);
+    out = r?.out.toString('utf8') ?? '';
+  } else out = await readSessionFile(task, script, 'taskdesk-rewind');
+  return chainParent(out, ev.uuid!) ?? undefined;
+}
+
+/** The entry before a message in the session, from the session file (it is the truth: a stopped turn, a compaction
+ *  or a message folded into a running turn all show there); what the chat event recorded only when the file cannot be
+ *  read. null: the message started the session. undefined: not known. */
 async function parentOf(task: Task, ev: UserEv): Promise<string | null | undefined> {
-  const here = !isRemote(getPlace(task.place)) && !isMacPlace(getPlace(task.place)) && !!task.sessionId;
-  // A shared server: the person's session file, read as them. The parent noted from the stream is only the fallback,
-  // it can name an entry Claude Code never wrote (after a stopped turn), and resuming at it fails.
-  if (here && isMultiplayer()) {
-    const needle = ev.uuid ? uuidNeedle(ev.uuid) : null;
-    const script = needle ? sessionGrepScript(task.sessionId!, needle) : null;
-    const parent = script ? chainParent(await readSessionFile(task, script, 'taskdesk-rewind'), ev.uuid!) : undefined;
-    return parent ?? ev.parentUuid;
+  if (!task.sessionId) return ev.parentUuid;
+  const place = getPlace(task.place);
+  // Where the session file is not the service's to read with the SDK (a shared server: the person's home; another
+  // place; the person's computer), read the entry from the file where the session runs. The parent noted from the
+  // stream is only the fallback: it can name an entry Claude Code never wrote (after a stopped turn), and resuming at
+  // it fails with "No message found with message.uuid".
+  if (isMultiplayer() || isRemote(place) || isMacPlace(place)) {
+    const fromFile = await parentFromSessionFile(task, place, ev);
+    return fromFile ?? ev.parentUuid;
   }
-  if (!here) return ev.parentUuid;
   const msgs = await getSessionMessages(task.sessionId!, { dir: task.cwd }).catch(() => null);
   if (!msgs) return ev.parentUuid;
   const i = msgs.findIndex((m) => m.uuid === ev.uuid);
@@ -4432,6 +4527,18 @@ export function askBeforeAnswer(taskId: string): boolean {
   if (!cardBeforeAnswer(getEvents(taskId), run.askedIds)) return false;
   run.answerFirst = true;
   return true;
+}
+
+/** report_done in a question-only turn ("question only", mode wait) on a task whose done card stands (#1181): the
+ *  answer is the chat text and the done card from before shows again under it (settleTurn, `asks`), so a new done card
+ *  would only say the answer a second time. 'no-answer': nothing in the chat yet (the agent writes the answer first);
+ *  'keep': no new card. Its summary and the answer count as said: a message after it that repeats them stays out. */
+export function questionOnlyDone(taskId: string, summary: string): 'no-answer' | 'keep' | null {
+  const run = running.get(taskId);
+  if (!run || run.mode !== 'wait' || run.before?.pending !== 'done') return null;
+  if (!run.outcome.lastText.trim()) return 'no-answer';
+  run.outcome.said = [...(run.outcome.said ?? []), summary, run.outcome.lastText];
+  return 'keep';
 }
 
 // ---- Service stop (server mode): end sessions at a safe point, go on after the restart ----
@@ -4813,7 +4920,9 @@ export function resumeLimited(to: { provider: string; model: string }, move = fa
     // An automatic task on OpenRouter gets the open model of its tier (openmodels.ts): simple work the cheap one.
     const model = !same && t.route && p.kind === 'openrouter' ? openModel(t.route.pick === 'sonnet' ? 'cheap' : 'best') : to.model;
     updateTask(t.id, { limitResetsAt: null, ...(same ? {} : { provider: p.id, model, limitFrom: from }) });
-    void send(t.id, same && note ? note : same ? `The ${p.kind === 'claude' ? 'Claude account' : 'provider'} was switched after the usage limit. Continue where you stopped.` : `${ownerName(t)} moved this task to ${p.name} after the usage limit. Continue where you stopped.`, 'continue', 'system');
+    // No model was connected at all (#1361): no usage limit to name.
+    const why = t.limitNoModel ? '' : ' after the usage limit';
+    void send(t.id, same && note ? note : same ? `The ${p.kind === 'claude' ? 'Claude account' : 'provider'} was switched${why}. Continue where you stopped.` : `${ownerName(t)} moved this task to ${p.name}${why}. Continue where you stopped.`, 'continue', 'system');
     n++;
   }
   return n;
@@ -4877,7 +4986,7 @@ export async function resumeOnFallback(): Promise<number> {
       const back = backOf(cur, from, to);
       updateTask(cur.id, { provider: to.id === 'claude' ? undefined : to.id, model, limitResetsAt: null, limitFrom: back ?? null });
       activity(cur.id, 'provider', `Moved from ${from.name} to ${to.name}${model ? ` (${model})` : ''}: ${to.name} has room${back ? `; back to ${getProvider(back.provider).name} when it has room` : ''}`);
-      void send(cur.id, `${to.name} has room while ${from.name} is at its usage limit. Taskdesk moved this task to ${to.name}. Continue where you stopped.`, 'continue', 'system');
+      void send(cur.id, `${cur.limitNoModel ? `${to.name} is connected now.` : `${to.name} has room while ${from.name} is at its usage limit.`} Taskdesk moved this task to ${to.name}. Continue where you stopped.`, 'continue', 'system');
       n++;
     } finally {
       fallbackChecking.delete(t.id);
@@ -4888,63 +4997,8 @@ export async function resumeOnFallback(): Promise<number> {
 
 // ---- Remind and workflows: Taskdesk's own clock (session crons die with the session process) ----
 
-/** Next time (ms) a 5-field cron matches, after `from`. Local time. Null when the cron is invalid. */
-export function nextCron(expr: string, from: number): number | null {
-  const f = expr.trim().split(/\s+/);
-  if (f.length !== 5) return null;
-  const parse = (field: string, min: number, max: number): Set<number> | null => {
-    const out = new Set<number>();
-    for (const part of field.split(',')) {
-      const m = part.match(/^(\*|\d+(?:-\d+)?)(?:\/(\d+))?$/);
-      if (!m) return null;
-      const step = m[2] ? Number(m[2]) : 1;
-      let lo = min;
-      let hi = max;
-      if (m[1] !== '*') {
-        const [a, b] = m[1].split('-').map(Number);
-        lo = a;
-        hi = b ?? (m[2] ? max : a);
-      }
-      if (step < 1 || lo < min || hi > max || lo > hi) return null;
-      for (let v = lo; v <= hi; v += step) out.add(v);
-    }
-    return out;
-  };
-  const min = parse(f[0], 0, 59);
-  const hour = parse(f[1], 0, 23);
-  const dom = parse(f[2], 1, 31);
-  const mon = parse(f[3], 1, 12);
-  const dow = parse(f[4].replace(/\b7\b/g, '0'), 0, 6);
-  if (!min || !hour || !dom || !mon || !dow) return null;
-  const domAny = f[2] === '*';
-  const dowAny = f[4] === '*';
-  const d = new Date(from);
-  d.setSeconds(0, 0);
-  d.setMinutes(d.getMinutes() + 1);
-  for (let i = 0; i < 200_000; i++) {
-    if (!mon.has(d.getMonth() + 1)) {
-      d.setMonth(d.getMonth() + 1, 1);
-      d.setHours(0, 0, 0, 0);
-      continue;
-    }
-    const dayOk = domAny && dowAny ? true : domAny ? dow.has(d.getDay()) : dowAny ? dom.has(d.getDate()) : dom.has(d.getDate()) || dow.has(d.getDay());
-    if (!dayOk) {
-      d.setDate(d.getDate() + 1);
-      d.setHours(0, 0, 0, 0);
-      continue;
-    }
-    if (!hour.has(d.getHours())) {
-      d.setHours(d.getHours() + 1, 0, 0, 0);
-      continue;
-    }
-    if (!min.has(d.getMinutes())) {
-      d.setMinutes(d.getMinutes() + 1, 0, 0);
-      continue;
-    }
-    return d.getTime();
-  }
-  return null;
-}
+/** Next time (ms) a 5-field cron matches, in a time zone (cronzone.ts, #1170). */
+export { nextCron };
 
 const MIN_GAP = 5 * 60_000;
 
@@ -4989,7 +5043,7 @@ export function tick() {
     // (up to 2 h) while this task's own scheduled run is going; busy for another reason, they are skipped.
     const job = due[0];
     const waits = (j: (typeof jobs)[number]) => (free ? j.id !== job.id : scheduledRuns.has(t.id)) && now - j.nextRunAt < 2 * 3_600_000;
-    const next = jobs.map((j) => (j.nextRunAt <= now && !j.paused && !waits(j) ? { ...j, nextRunAt: nextCron(j.cron, Math.max(now, now + MIN_GAP - 60_000)) ?? now + 3_600_000, lastRunAt: free && !j.gate ? now : j.lastRunAt } : j));
+    const next = jobs.map((j) => (j.nextRunAt <= now && !j.paused && !waits(j) ? { ...j, nextRunAt: nextCron(j.cron, Math.max(now, now + MIN_GAP - 60_000), jobZone(t, j)) ?? now + 3_600_000, lastRunAt: free && !j.gate ? now : j.lastRunAt } : j));
     updateTask(t.id, { workflow: { jobs: next } });
     if (!free) continue;
     if (!job.gate) {
@@ -5310,7 +5364,9 @@ export async function nameJobs(taskId?: string): Promise<void> {
  * Multiplayer: about a task it runs as the task's owner on their account (like the orchestrator); without a task it
  * uses the first usable account the company owns or shares with everyone, and gives no answer when there is none.
  */
-export async function askSmall(system: string, prompt: string, task?: Task): Promise<string> {
+export async function askSmall(system: string, prompt: string, task?: Task, opts: { model?: string } = {}): Promise<string> {
+  // The Claude model: haiku for Taskdesk's own quick decisions; a caller may ask for another (the dictation clean-up: sonnet).
+  const small = opts.model ?? 'haiku';
   const other = async (t: Task) => {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), 20_000);
@@ -5347,9 +5403,9 @@ export async function askSmall(system: string, prompt: string, task?: Task): Pro
   } else if (mp) {
     const login = sharedLogin();
     if (!login) return '';
-    env = providerEnv(p, 'haiku', login.secrets);
+    env = providerEnv(p, small, login.secrets);
   } else {
-    env = providerEnv(p, 'haiku', fromServer?.env);
+    env = providerEnv(p, small, fromServer?.env);
   }
   let text = '';
   const ac = new AbortController();
@@ -5360,7 +5416,7 @@ export async function askSmall(system: string, prompt: string, task?: Task): Pro
       abortController: ac,
       cwd: owner && task ? task.cwd : os.homedir(),
       ...(spawner ? { spawnClaudeCodeProcess: spawner.spawn } : {}),
-      model: 'haiku',
+      model: small,
       // Router and folder picks are short classifications: low effort answers fast and seldom hits the timeout.
       effort: 'low',
       pathToClaudeCodeExecutable: claudeBin(),

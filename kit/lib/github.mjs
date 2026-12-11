@@ -9,18 +9,82 @@
 //                             only way (a security rule, so agents never hold unlimited GitHub access). A person's own
 //                             computer keeps the login they chose.
 //   taskdesk github status    who is signed in, until when, and which repositories the token reaches
+//   taskdesk github app       which GitHub App the sign-in uses; `app set --slug <s> --client-id <id>` uses the
+//                             person's own app instead (self-hosting), `app reset` goes back to Taskdesk Agents
 //
 // The token goes to the GitHub CLI (`gh auth login --with-token`) and git uses it through `gh auth setup-git`, so every
 // tool that used the CLI's login before keeps working. User tokens last 8 hours; the refresh token (6 months) renews
 // them. A device flow token renews without the client secret, so nothing secret ships with Taskdesk.
+//
+// Own GitHub App: a person (or a self-hosted server's people) can use a GitHub App of their own instead of Taskdesk
+// Agents: its slug and client ID (device flow enabled, no secret) in github-app-config.json next to the token. A token
+// belongs to the app that issued it: changing the app drops the saved token (and gh's copy of it), and `refresh`
+// never sends a refresh token to another client ID than the one recorded with it (`client_id` in the record; records
+// from before it were made by Taskdesk Agents). docs/github-app.md.
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { CONFIG_DIR } from './util.mjs'
+import { DEFAULT_APP, appProblem, installUrl } from './githubapp.mjs'
 
-export const APP = { slug: 'taskdesk-agents', clientId: 'Iv23liCzaDW1KPAl1QFJ' }
-export const INSTALL_URL = `https://github.com/apps/${APP.slug}/installations/new`
+export { DEFAULT_APP, appProblem, installUrl }
+/** The default app (older name); `appFor()` gives the one a person uses. */
+export const APP = DEFAULT_APP
+/** The default app's install page. */
+export const INSTALL_URL = installUrl(DEFAULT_APP)
 export const TOKEN_FILE = path.join(CONFIG_DIR, 'github-app.json')
+/** The person's own GitHub App (slug + client ID), next to the token file. */
+export const APP_CONFIG = 'github-app-config.json'
+const appConfigOf = (file = TOKEN_FILE) => path.join(path.dirname(file), APP_CONFIG)
+
+/** The GitHub App the sign-in uses: the person's own when one is set (and valid), else Taskdesk Agents. */
+export function appFor(file = TOKEN_FILE) {
+  try {
+    const c = JSON.parse(fs.readFileSync(appConfigOf(file), 'utf8'))
+    const app = { slug: String(c?.slug ?? '').trim(), clientId: String(c?.clientId ?? '').trim() }
+    if (!appProblem(app) && app.clientId !== DEFAULT_APP.clientId) return { ...app, own: true }
+  } catch {}
+  return { ...DEFAULT_APP, own: false }
+}
+
+/** The client ID a saved token belongs to (records from before `client_id` came from Taskdesk Agents). */
+export const tokenClientId = t => (typeof t?.client_id === 'string' && t.client_id ? t.client_id : DEFAULT_APP.clientId)
+
+/**
+ * Sets the person's own GitHub App (`app` = { slug, clientId }) or goes back to Taskdesk Agents (`app` = null).
+ * Another client ID than the one of the saved token signs out: the token file goes, and gh forgets the token when it
+ * is the one gh holds (another app's token must not keep working in git and gh). Returns the app now in use, whether
+ * it changed and `signedOut`.
+ */
+export function setApp(app, { file = TOKEN_FILE, cli = ghCli } = {}) {
+  const conf = appConfigOf(file)
+  let next = null
+  if (app) {
+    next = { slug: String(app.slug ?? '').trim(), clientId: String(app.clientId ?? '').trim() }
+    const bad = appProblem(next)
+    if (bad) throw new Error(bad)
+  }
+  const before = appFor(file)
+  if (next && next.clientId !== DEFAULT_APP.clientId) {
+    fs.mkdirSync(path.dirname(conf), { recursive: true, mode: 0o700 })
+    const tmp = `${conf}.${process.pid}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify(next, null, 2), { mode: 0o600 })
+    fs.renameSync(tmp, conf)
+  } else {
+    fs.rmSync(conf, { force: true })
+  }
+  const now = appFor(file)
+  const t = loadToken(file)
+  let signedOut = false
+  if (t && tokenClientId(t) !== now.clientId) {
+    signedOut = true
+    try {
+      if (t.login && cli.token() === t.access_token) cli.logout(t.login)
+    } catch {}
+    fs.rmSync(file, { force: true })
+  }
+  return { app: now, changed: before.clientId !== now.clientId || before.slug !== now.slug, signedOut }
+}
 const RENEW_BEFORE_MS = 60 * 60_000
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
@@ -98,8 +162,9 @@ export const isGithubMcp = c => {
 }
 
 /** A token answer from GitHub → the record we keep (times as epoch ms). */
-export function record(answer, now = Date.now(), login = null) {
+export function record(answer, now = Date.now(), login = null, clientId = DEFAULT_APP.clientId) {
   return {
+    client_id: clientId,
     access_token: answer.access_token,
     expires_at: answer.expires_in ? now + answer.expires_in * 1000 : null,
     refresh_token: answer.refresh_token ?? null,
@@ -157,17 +222,18 @@ export function onlyAppLogin({ file = TOKEN_FILE, cli = ghCli, gh = giveToGh } =
 
 /** The device code sign-in: prints the code and the page, waits for the person, saves the token, then the repo choice. */
 export async function login({ log = console.log, fetchImpl = fetch, file = TOKEN_FILE, waitForRepos = false, gh = giveToGh, cli = ghCli, pause = sleep } = {}) {
-  const start = await post('https://github.com/login/device/code', { client_id: APP.clientId }, fetchImpl)
+  const app = appFor(file)
+  const start = await post('https://github.com/login/device/code', { client_id: app.clientId }, fetchImpl)
   if (start.error) throw new Error(`GitHub refused the sign-in: ${start.error_description || start.error}`)
   log('Sign in to GitHub for Taskdesk.')
   log(`Your one-time code: ${start.user_code}`)
-  log(`Type it at ${start.verification_uri} (on any device), then authorize "Taskdesk Agents".`)
+  log(`Type it at ${start.verification_uri} (on any device), then authorize ${app.own ? `your GitHub App "${app.slug}"` : '"Taskdesk Agents"'}.`)
   let interval = (start.interval || 5) * 1000
   const until = Date.now() + (start.expires_in || 900) * 1000
   let answer = null
   while (Date.now() < until) {
     await pause(interval)
-    const a = await post('https://github.com/login/oauth/access_token', { client_id: APP.clientId, device_code: start.device_code, grant_type: 'urn:ietf:params:oauth:grant-type:device_code' }, fetchImpl)
+    const a = await post('https://github.com/login/oauth/access_token', { client_id: app.clientId, device_code: start.device_code, grant_type: 'urn:ietf:params:oauth:grant-type:device_code' }, fetchImpl)
     if (a.access_token) { answer = a; break }
     if (a.error === 'authorization_pending') continue
     if (a.error === 'slow_down') { interval = (a.interval || interval / 1000 + 5) * 1000; continue }
@@ -175,12 +241,12 @@ export async function login({ log = console.log, fetchImpl = fetch, file = TOKEN
   }
   if (!answer) throw new Error('The code ran out. Start the sign-in again.')
   const user = await api(answer.access_token, '/user', fetchImpl)
-  const t = record(answer, Date.now(), user.login)
+  const t = record(answer, Date.now(), user.login, app.clientId)
   saveToken(t, file)
   gh(t.access_token)
   onlyAppLogin({ file, cli, gh })
   log(`Signed in as ${user.login}.`)
-  await repoChoice(t.access_token, { log, fetchImpl, wait: waitForRepos, pause })
+  await repoChoice(t.access_token, { log, fetchImpl, wait: waitForRepos, pause, app })
   return t
 }
 
@@ -196,16 +262,18 @@ export async function reachableRepos(token, fetchImpl = fetch) {
 }
 
 /** After the sign-in: when the app is installed nowhere yet, the person picks the repositories on GitHub; waits for it. */
-async function repoChoice(token, { log, fetchImpl, wait, pause = sleep }) {
+async function repoChoice(token, { log, fetchImpl, wait, pause = sleep, app = DEFAULT_APP }) {
+  const url = installUrl(app)
   let r = await reachableRepos(token, fetchImpl)
   if (r.installations.length) {
     log(`Taskdesk can use ${r.repos.length} repositor${r.repos.length === 1 ? 'y' : 'ies'}. Add or remove some at https://github.com/settings/installations`)
     return
   }
-  log('Bug reports work now: Taskdesk opens issues on its own repository as you.')
+  // Taskdesk Agents is installed on Taskdesk's own repository; an own app is not, so bug reports go privately.
+  if (!app.own) log('Bug reports work now: Taskdesk opens issues on its own repository as you.')
   log('')
   log('Agents should code for you too? Pick the repositories they may work in (optional, all or only some):')
-  log(INSTALL_URL)
+  log(url)
   if (!wait) return
   const until = Date.now() + 15 * 60_000
   while (Date.now() < until) {
@@ -216,7 +284,7 @@ async function repoChoice(token, { log, fetchImpl, wait, pause = sleep }) {
       return
     }
   }
-  log(`No repositories picked yet. Pick them any time at ${INSTALL_URL}`)
+  log(`No repositories picked yet. Pick them any time at ${url}`)
 }
 
 /** Renews the token when it ends within the hour (or always with `force`). Returns what happened. */
@@ -226,13 +294,16 @@ export async function refresh({ fetchImpl = fetch, file = TOKEN_FILE, force = fa
   if (!force && !needsRenewal(t, now)) return 'fresh'
   if (!t.refresh_token) return 'no-refresh-token'
   if (t.refresh_expires_at && t.refresh_expires_at < now) return 'expired'
-  const a = await post('https://github.com/login/oauth/access_token', { client_id: APP.clientId, grant_type: 'refresh_token', refresh_token: t.refresh_token }, fetchImpl)
+  // A refresh token goes only to the app that issued it: after a change of the app, only a new sign-in helps.
+  const clientId = tokenClientId(t)
+  if (clientId !== appFor(file).clientId) return 'other-app'
+  const a = await post('https://github.com/login/oauth/access_token', { client_id: clientId, grant_type: 'refresh_token', refresh_token: t.refresh_token }, fetchImpl)
   if (!a.access_token) {
     // bad_refresh_token: revoked on GitHub, or used twice; only a new sign-in helps.
     if (a.error === 'bad_refresh_token') return 'expired'
     throw new Error(`GitHub: ${a.error_description || a.error || 'no token'}`)
   }
-  const next = record(a, now, t.login)
+  const next = record(a, now, t.login, clientId)
   saveToken(next, file)
   gh(next.access_token)
   return 'renewed'
@@ -265,20 +336,44 @@ export async function githubCommand(sub, flags = {}) {
     const dropped = flags.onlyApp ? onlyAppLogin() : 'ok'
     if (dropped === 'removed') console.log('Signed out a GitHub login that did not come through Taskdesk\'s GitHub App (only that way is allowed).')
     const r = await refresh({ force: !!flags.force })
-    if (!flags.quiet || r === 'expired') console.log(r === 'expired' ? 'The GitHub sign-in ended: sign in again (taskdesk github login).' : r)
-    if (r === 'expired') process.exitCode = 2
+    const ended = r === 'expired' || r === 'other-app'
+    if (!flags.quiet || ended) console.log(r === 'expired' ? 'The GitHub sign-in ended: sign in again (taskdesk github login).' : r === 'other-app' ? 'The GitHub sign-in ended: it was made with another GitHub App than the one set now. Sign in again (taskdesk github login).' : r)
+    if (ended) process.exitCode = 2
     else await connector({ log: !flags.quiet })
     return
   }
   if (sub === 'status' || !sub) {
     const t = loadToken()
-    if (!t) return console.log('Not signed in through the Taskdesk GitHub App (taskdesk github login).')
+    const app = appFor()
+    console.log(app.own ? `GitHub App: ${app.slug} (your own, client ID ${app.clientId})` : 'GitHub App: Taskdesk Agents (taskdesk-agents)')
+    if (!t) return console.log('Not signed in through the GitHub App (taskdesk github login).')
     const ends = t.expires_at ? new Date(t.expires_at).toLocaleString() : 'never'
     console.log(`${t.login ?? '?'} · token until ${ends}`)
     const r = await reachableRepos(t.access_token).catch(e => ({ error: e.message }))
     if (r.error) console.log(`Could not list repositories: ${r.error}`)
-    else console.log(r.repos.length ? r.repos.join('\n') : `No repositories yet: ${INSTALL_URL}`)
+    else console.log(r.repos.length ? r.repos.join('\n') : `No repositories yet: ${installUrl(app)}`)
     return
   }
-  throw new Error('taskdesk github login | refresh [--quiet] [--force] | status')
+  if (sub === 'app') return appCommand(flags)
+  throw new Error('taskdesk github login | refresh [--quiet] [--force] | status | app [set --slug <slug> --client-id <id> | reset] [--json]')
+}
+
+/** `taskdesk github app [set --slug s --client-id id | reset] [--json]`: which GitHub App the sign-in uses. */
+function appCommand(flags) {
+  const out = (r, text) => console.log(flags.json ? JSON.stringify(r) : text)
+  const view = (app, extra = {}) => ({ ok: true, slug: app.slug, clientId: app.clientId, own: app.own, installUrl: installUrl(app), signedIn: !!loadToken(), ...extra })
+  try {
+    if (flags.action === 'set' || flags.action === 'reset') {
+      const r = setApp(flags.action === 'set' ? { slug: flags.slug, clientId: flags.clientId } : null)
+      const words = r.app.own ? `Uses your GitHub App ${r.app.slug} now.` : 'Uses Taskdesk Agents now.'
+      return out(view(r.app, { changed: r.changed, signedOut: r.signedOut }), r.signedOut ? `${words} The old sign-in belonged to the other app and is gone: sign in again (taskdesk github login).` : words)
+    }
+    if (flags.action) throw new Error('taskdesk github app [set --slug <slug> --client-id <id> | reset] [--json]')
+    const app = appFor()
+    return out(view(app), `${app.own ? `Your own GitHub App: ${app.slug} (client ID ${app.clientId})` : 'Taskdesk Agents (the default)'}\nRepositories: ${installUrl(app)}`)
+  } catch (e) {
+    if (!flags.json) throw e
+    console.log(JSON.stringify({ ok: false, error: e.message }))
+    process.exitCode = 1
+  }
 }

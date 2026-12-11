@@ -45,11 +45,13 @@ export function InstallList({ only, onStatus, onReady, autoStart = false, enterS
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready]);
 
+  // The main Install never starts an optional item, also when `only` lists it to show its row (Apple's tools).
   const start = useCallback(() => {
     setAsked(true);
     setErr(null);
-    api.install(only).then(setSt).catch((e) => setErr((e as Error).message));
-  }, [only]);
+    const needed = only?.filter((id) => !st?.items.find((i) => i.id === id)?.optional);
+    api.install(needed).then(setSt).catch((e) => setErr((e as Error).message));
+  }, [only, st]);
   // One optional item, on its own click (G), once the needed ones are there (its run can take Apple's installer 15
   // minutes, and one run at a time): the server installs it only when named.
   const extra = shown?.items.find((i) => i.optional && (i.state === 'missing' || i.state === 'failed')) ?? null;

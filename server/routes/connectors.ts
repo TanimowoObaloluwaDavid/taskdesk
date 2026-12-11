@@ -6,9 +6,9 @@ import { openRouterCallback } from './accounts.ts';
 import { actingPerson } from '../authz.ts';
 import type http from 'node:http';
 import type { Router } from './router.ts';
-import { DEMO, DEMO_SERVERS, json, readBody, requestHost, route } from './router.ts';
+import { DEMO, DEMO_SERVERS, json, meshName, readBody, requestHost, route } from './router.ts';
 import type { Ctx } from '../ctx.ts';
-import { finishCallback, gatewayCallback, gatewayRedirect, takeSignin } from '../oauthcallback.ts';
+import { finishCallback, gatewayCallback, gatewayRedirect, loopbackRedirect, takeSignin } from '../oauthcallback.ts';
 import { fromThisMachine, localRefused } from '../identity.ts';
 import { cleanMcp, getSettings, saveSettings } from '../settings.ts';
 import { forgetPersonServers, personRules, savePersonRules, userServers } from '../mcp.ts';
@@ -24,11 +24,42 @@ function me(ctx: Ctx): Person | null {
   return actingPerson(ctx) ?? null;
 }
 
-/** The public name for a sign-in redirect: the one the request came in on, else the first configured one. */
+/**
+ * The public name for a sign-in redirect: the one the request came in on, else the first configured one. Never the
+ * server's name on its Taskdesk network (docs/mesh.md): the desktop app reaches it only through its own proxy, while
+ * the provider sends the system browser back, which cannot resolve that name.
+ */
+export function signinHost(requestHost: string, hosts: string[], mesh: string | null): string | null {
+  const usable = mesh ? hosts.filter((h) => h !== mesh) : hosts;
+  const h = requestHost.toLowerCase();
+  return usable.includes(h) ? h : (usable[0] ?? null);
+}
+
 export function publicHost(req: http.IncomingMessage): string | null {
-  const hosts = publicHosts();
-  const h = requestHost(req).toLowerCase();
-  return hosts.includes(h) ? h : (hosts[0] ?? null);
+  return signinHost(requestHost(req), publicHosts(), meshName());
+}
+
+/** Why a sign-in cannot start: no name a browser can come back to (a mesh-only server asked from a browser or phone). */
+export const NO_SIGNIN_HOST =
+  'This server has no public name for the sign-in to come back to. Sign in from the desktop app on this server\'s Taskdesk network (it receives the sign-in on your computer), or give the server a public name (TASKDESK_PUBLIC_HOSTS).';
+
+/**
+ * Where a connector's sign-in comes back to: https://<public name>/oauth/cb/… whenever the server has a name a browser
+ * can open (an OAuth app of the person's own is registered with that address, and the kit keeps its client for one
+ * redirect). Only without one (a server reached only through its Taskdesk network) the desktop app's own loopback
+ * listener, when it offered one (`asked`); `loopback` then says so, and the app waits for the answer.
+ */
+export function signinRedirect(req: http.IncomingMessage, person: string, name: string, asked: unknown): { redirect: string; loopback: boolean } | { error: string } {
+  const host = publicHost(req);
+  if (host) {
+    const r = gatewayRedirect(host, person, name);
+    return r ? { redirect: r, loopback: false } : { error: 'No such connector.' };
+  }
+  if (typeof asked === 'string' && asked) {
+    const r = loopbackRedirect(asked);
+    return r ? { redirect: r, loopback: true } : { error: 'That is not a sign-in address of the desktop app.' };
+  }
+  return { error: NO_SIGNIN_HOST };
 }
 
 const fail = (res: http.ServerResponse, e: unknown) => json(res, e instanceof KitError && e.code === null ? 400 : 502, { error: e instanceof Error ? e.message : String(e) });
@@ -66,11 +97,9 @@ async function kitRoutes(p: Person, req: http.IncomingMessage, res: http.ServerR
     if (what === 'login' && method === 'POST') {
       const body = await readBody(req);
       const name = String(body.name ?? '');
-      const host = publicHost(req);
-      const redirect = host ? gatewayRedirect(host, p.id, name) : null;
-      if (!host) return json(res, 400, { error: 'This server has no public name for the sign-in to come back to (TASKDESK_PUBLIC_HOSTS).' });
-      if (!redirect) return json(res, 400, { error: 'No such connector.' });
-      return json(res, 200, await loginStart(p, name, redirect));
+      const r = signinRedirect(req, p.id, name, body.redirect);
+      if ('error' in r) return json(res, 400, r);
+      return json(res, 200, { ...(await loginStart(p, name, r.redirect)), ...(r.loopback ? { loopback: true } : {}) });
     }
   } catch (e) {
     return fail(res, e);

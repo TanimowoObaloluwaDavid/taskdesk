@@ -3,6 +3,7 @@
 import { createContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isViewOnly, VIEW_ONLY, type ChatEvent, type Task, type VoiceMeta } from "./api.ts";
 import { afterPrevious } from "./sendorder.ts";
+import { isEcho, isLost, settle, type PendingMsg, type SendState } from "./unsent.ts";
 
 export type TaskPatch = Partial<Pick<Task, "status" | "pending" | "remindAt" | "busy" | "title" | "workflow" | "archivedAt">> & { deleted?: true };
 type Local = { patch: TaskPatch; at: number; seq: number };
@@ -128,28 +129,26 @@ export const TaskActions = createContext<{ stop: (t: Task) => unknown; resume: (
 
 // ---- Instant chat: a sent message, an answered card and a ticked to-do show at once ----
 
-type LocalMsg = { ev: Extract<ChatEvent, { kind: "user" }>; seen: Set<string> };
 /** A change to one event, shown until the service's copy of that event changes (or after KEEP_MS). */
 type LocalPatch = { patch: Record<string, unknown>; base: string; at: number; seq: number };
+type LocalMsg = PendingMsg & { call: () => Promise<unknown> };
 type LocalChat = { msgs: LocalMsg[]; patches: Record<string, LocalPatch> };
 
-/** The service's copy of a local message: a new event (not there when it was sent) from the person with the same text. */
-const isEcho = (e: ChatEvent, l: LocalMsg) =>
-  // A voice message: the first new voice event (its text changes once the transcript is ready).
-  l.ev.voice ? e.kind === "user" && !!e.voice && !l.seen.has(e.id) :
-  e.kind === "user" &&
-  e.by === "person" &&
-  (e.text === l.ev.text || e.text.startsWith(`${l.ev.text}\n\nAttached files`) || e.text.startsWith(`${l.ev.text}\n\nElements picked in the preview`)) &&
-  !l.seen.has(e.id);
+/** Thrown by `send` when the message stays in the chat as "Not sent" (with Retry): the caller keeps no draft of it. */
+export class KeptUnsent extends Error {
+  kept = true as const;
+}
 
 const empty = (l: LocalChat) => !l.msgs.length && !Object.keys(l.patches).length;
 
 /**
  * A message I send shows in the chat at once (marked `local` until the service has it); a change I make to a card
- * (answered, a to-do ticked) shows at once too. The service's events replace them as they come; a failed call takes
- * them back.
+ * (answered, a to-do ticked) shows at once too. The service's events replace them as they come. A message whose call
+ * did not get through (network, timeout, the service restarting) stays as "Not sent" with Retry; a refusal of the
+ * service takes it back. A send whose answer got lost but whose event came counts as sent (unsent.ts `settle`).
+ * `keep`: text of messages still not sent when the page goes (a reload): back into the reply box, never lost.
  */
-export function useOptimisticEvents(server: Record<string, ChatEvent[]>) {
+export function useOptimisticEvents(server: Record<string, ChatEvent[]>, keep?: (taskId: string, text: string) => void) {
   const [local, setLocal] = useState<Record<string, LocalChat>>({});
   const seq = useRef(0);
   // One task's sends go one after the other (like WhatsApp): a text typed while a voice message or files still
@@ -157,19 +156,25 @@ export function useOptimisticEvents(server: Record<string, ChatEvent[]>) {
   const chains = useRef(new Map<string, Promise<unknown>>());
   const serverRef = useRef(server);
   serverRef.current = server;
+  const localRef = useRef(local);
+  localRef.current = local;
+  // When the last full load of each chat finished (App.tsx loadEvents, after every reconnect).
+  const [synced, setSynced] = useState<Record<string, number>>({});
 
-  // Drop what the service shows now: echoed messages, events the service changed since, old changes.
-  useEffect(() => {
+  // Drop what the service shows now: echoed messages, sent ones the service settled, events the service changed since,
+  // old changes.
+  const tidy = useCallback(() => {
     setLocal((all) => {
       let changed = false;
       const next: Record<string, LocalChat> = {};
+      const now = Date.now();
       for (const [id, l] of Object.entries(all)) {
-        const evs = server[id] ?? [];
-        const msgs = l.msgs.filter((m) => !evs.some((e) => isEcho(e, m)));
+        const evs = serverRef.current[id] ?? [];
+        const msgs = settle(l.msgs, evs, now, synced[id] ?? null, !isViewOnly()) as LocalMsg[];
         const patches = Object.fromEntries(
           Object.entries(l.patches).filter(([evId, p]) => {
             const ev = evs.find((e) => e.id === evId);
-            return !!ev && JSON.stringify(ev) === p.base && Date.now() - p.at <= KEEP_MS;
+            return !!ev && JSON.stringify(ev) === p.base && now - p.at <= KEEP_MS;
           }),
         );
         if (msgs.length !== l.msgs.length || Object.keys(patches).length !== Object.keys(l.patches).length) changed = true;
@@ -178,13 +183,23 @@ export function useOptimisticEvents(server: Record<string, ChatEvent[]>) {
       }
       return changed ? next : all;
     });
-  }, [server]);
-  // Old changes go also when no event comes.
+  }, [synced]);
+  useEffect(tidy, [server, tidy]);
+  // Old changes and sent messages go also when no event comes.
   useEffect(() => {
     if (!Object.keys(local).length) return;
-    const t = setTimeout(() => setLocal((all) => ({ ...all })), KEEP_MS + 100);
+    const t = setTimeout(tidy, KEEP_MS + 100);
     return () => clearTimeout(t);
-  }, [local]);
+  }, [local, tidy]);
+  // A reload with messages still not sent: their text goes back into the reply box.
+  useEffect(() => {
+    if (!keep) return;
+    const away = () => {
+      for (const [id, l] of Object.entries(localRef.current)) for (const m of l.msgs) if (m.state !== "sent" && m.ev.text.trim()) keep(id, m.ev.text);
+    };
+    window.addEventListener("pagehide", away);
+    return () => window.removeEventListener("pagehide", away);
+  }, [keep]);
 
   const events = useMemo(() => {
     if (!Object.keys(local).length) return server;
@@ -198,7 +213,7 @@ export function useOptimisticEvents(server: Record<string, ChatEvent[]>) {
             return p && Date.now() - p.at <= KEEP_MS ? ({ ...e, ...p.patch } as ChatEvent) : e;
           })
         : evs;
-      out[id] = l.msgs.length ? [...patched, ...l.msgs.map((m) => m.ev)] : patched;
+      out[id] = l.msgs.length ? [...patched, ...l.msgs.map((m) => (m.state === "sending" ? m.ev : { ...m.ev, sendState: m.state }))] : patched;
     }
     return out;
   }, [server, local]);
@@ -230,39 +245,95 @@ export function useOptimisticEvents(server: Record<string, ChatEvent[]>) {
     }
   }, []);
 
-  /** Show the message (and the card as answered) now, send it in the background; a failed send takes both back and throws. */
+  const setState = (taskId: string, id: string, state: SendState) =>
+    setLocal((all) => {
+      const l = all[taskId];
+      if (!l?.msgs.some((m) => m.ev.id === id)) return all;
+      return { ...all, [taskId]: { ...l, msgs: l.msgs.map((m) => (m.ev.id === id ? { ...m, state, at: Date.now() } : m)) } };
+    });
+  const drop = (taskId: string, id: string) =>
+    setLocal((all) => {
+      const l = all[taskId];
+      if (!l) return all;
+      return { ...all, [taskId]: { ...l, msgs: l.msgs.filter((m) => m.ev.id !== id) } };
+    });
+  // Still in the chat as mine: not yet replaced by the service's copy of it.
+  const stillLocal = (taskId: string, id: string) => !!localRef.current[taskId]?.msgs.some((m) => m.ev.id === id);
+
+  /** Run one try of a local message's call, in the task's order; settles its state. */
+  const attempt = useCallback(async <T,>(taskId: string, id: string, call: () => Promise<T>): Promise<T> => {
+    const run = afterPrevious(chains.current.get(taskId), call);
+    chains.current.set(taskId, run);
+    void run.then(
+      () => chains.current.get(taskId) === run && chains.current.delete(taskId),
+      () => chains.current.get(taskId) === run && chains.current.delete(taskId),
+    );
+    try {
+      const r = await run;
+      setState(taskId, id, "sent");
+      return r;
+    } catch (e) {
+      // Its event came meanwhile (the answer got lost on the way back, a restart): it was sent.
+      await new Promise((ok) => setTimeout(ok, 0));
+      if (!stillLocal(taskId, id)) return undefined as T;
+      if (isLost(e)) {
+        setState(taskId, id, "failed");
+        throw new KeptUnsent((e as Error).message);
+      }
+      drop(taskId, id);
+      throw e;
+    }
+  }, []);
+
+  /** Show the message (and the card as answered) now, send it in the background. A send that did not get through
+   *  stays as "Not sent" (throws KeptUnsent); a refusal takes the message and the answer back and throws. */
   const send = useCallback(
     async <T,>(taskId: string, text: string, mode: "wait" | "continue", askId: string | undefined, call: () => Promise<T>, voice?: VoiceMeta): Promise<T> => {
       if (isViewOnly()) throw new Error(VIEW_ONLY);
       const id = `local-${++seq.current}`;
+      const withAnswer = askId ? () => patch(taskId, askId, { answered: true }, call) : call;
       const msg: LocalMsg = {
         ev: { id, at: Date.now(), kind: "user", text, by: "person", mode, local: true, ...(voice ? { voice } : {}) },
         seen: new Set((serverRef.current[taskId] ?? []).map((e) => e.id)),
+        state: "sending",
+        at: Date.now(),
+        call: withAnswer,
       };
       setLocal((all) => {
         const l = all[taskId] ?? { msgs: [], patches: {} };
         return { ...all, [taskId]: { ...l, msgs: [...l.msgs, msg] } };
       });
-      const withAnswer = askId ? () => patch(taskId, askId, { answered: true }, call) : call;
-      const run = afterPrevious(chains.current.get(taskId), withAnswer);
-      chains.current.set(taskId, run);
-      void run.then(
-        () => chains.current.get(taskId) === run && chains.current.delete(taskId),
-        () => chains.current.get(taskId) === run && chains.current.delete(taskId),
-      );
-      try {
-        return await run;
-      } catch (e) {
-        setLocal((all) => {
-          const l = all[taskId];
-          if (!l) return all;
-          return { ...all, [taskId]: { ...l, msgs: l.msgs.filter((m) => m.ev.id !== id) } };
-        });
-        throw e;
-      }
+      localRef.current = { ...localRef.current, [taskId]: { ...(localRef.current[taskId] ?? { msgs: [], patches: {} }), msgs: [...(localRef.current[taskId]?.msgs ?? []), msg] } };
+      return attempt(taskId, id, withAnswer);
     },
-    [patch],
+    [patch, attempt],
   );
 
-  return { events, send, patch };
+  /** Retry on a "Not sent" message: the same call again. */
+  const retry = useCallback(
+    async (taskId: string, id: string) => {
+      if (isViewOnly()) throw new Error(VIEW_ONLY);
+      const m = localRef.current[taskId]?.msgs.find((x) => x.ev.id === id);
+      if (!m || m.state !== "failed") return;
+      setState(taskId, id, "sending");
+      await attempt(taskId, id, m.call);
+    },
+    [attempt],
+  );
+
+  /** Take a "Not sent" message out of the chat (Edit: its text goes back into the reply box). Returns its text. */
+  const discard = useCallback((taskId: string, id: string): string | null => {
+    const m = localRef.current[taskId]?.msgs.find((x) => x.ev.id === id);
+    if (!m || m.state !== "failed") return null;
+    drop(taskId, id);
+    return m.ev.text;
+  }, []);
+
+  /** A task that went (its create failed): its messages go too. */
+  const forget = useCallback((taskId: string) => setLocal((all) => (all[taskId] ? { ...all, [taskId]: { ...all[taskId], msgs: [] } } : all)), []);
+
+  /** A full load of the task's chat finished (App.tsx): sent messages it does not show are settled. */
+  const loaded = useCallback((taskId: string) => setSynced((s) => ({ ...s, [taskId]: Date.now() })), []);
+
+  return { events, send, patch, retry, discard, loaded, forget };
 }

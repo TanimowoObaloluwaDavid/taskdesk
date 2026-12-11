@@ -375,7 +375,6 @@ export const DE_CHAT: Record<string, string> = {
   'area': 'Bereich',
 
   // Voice messages (Voice.tsx)
-  'Allow the microphone for Taskdesk.': 'Erlaube Taskdesk das Mikrofon.',
   'Voice message: talk, then send at once; Taskdesk writes it down · ⌃⌥R': 'Sprachnachricht: sprechen und gleich senden; Taskdesk schreibt sie auf · ⌃⌥R',
   'Record a voice message': 'Sprachnachricht aufnehmen',
   'Recording a voice message': 'Sprachnachricht wird aufgenommen',
@@ -386,6 +385,12 @@ export const DE_CHAT: Record<string, string> = {
   'Nothing heard': 'Nichts gehört',
   'Could not transcribe · the agent has the audio': 'Transkription fehlgeschlagen · der Agent hat die Aufnahme',
   'Transcribed': 'Transkribiert',
+  'Cancelled · the agent has the audio': 'Abgebrochen · der Agent hat die Aufnahme',
+  'Stopped · not sent to the agent': 'Gestoppt · nicht an den Agenten gesendet',
+  'Stop transcribing; the agent gets the audio and the task goes on · ⌃⌥X': 'Transkription stoppen; der Agent bekommt die Aufnahme und die Aufgabe geht weiter · ⌃⌥X',
+  'No voice message is being transcribed': 'Keine Sprachnachricht wird gerade transkribiert',
+  'Cancel the transcription': 'Transkription abbrechen',
+  'The voice message stops transcribing; the agent gets the audio and the task goes on': 'Die Sprachnachricht wird nicht weiter transkribiert; der Agent bekommt die Aufnahme und die Aufgabe geht weiter',
   'Transcribe again': 'Erneut transkribieren',
   'Transcribe the recording again; the agent gets the text · ⌃⌥T': 'Die Aufnahme erneut transkribieren; der Agent bekommt den Text · ⌃⌥T',
   'No voice message to transcribe again': 'Keine Sprachnachricht zum erneuten Transkribieren',
@@ -510,4 +515,17 @@ export const DE_CHAT: Record<string, string> = {
   "{n}m": "{n} Min.",
   "{n}h": "{n} Std.",
   "{n}d": "{n} Tg.",
+  // A message that did not reach the service (optimistic.ts, unsent.ts)
+  "It did not reach the server (the connection dropped or Taskdesk restarted). Retry sends it again.": "Sie hat den Server nicht erreicht (die Verbindung brach ab oder Taskdesk startete neu). „Nochmal“ sendet sie erneut.",
+  "Send it again": "Erneut senden",
+  "Edit: back into the reply box": "Bearbeiten: zurück ins Antwortfeld",
+  // A past card whose commands never ran (it was answered by a message)
+  "Command not run": "Befehl nicht ausgeführt",
+  "{n} of {count} commands not run": "{n} von {count} Befehlen nicht ausgeführt",
+  "The card was answered without running this command": "Die Karte wurde beantwortet, ohne diesen Befehl auszuführen",
+  // Offline: the reply box keeps its text, nothing is sent
+  "Offline: your reply stays in the box. Send it once Taskdesk is reachable again.": "Offline: Deine Antwort bleibt im Feld. Sende sie, sobald Taskdesk wieder erreichbar ist.",
+  // A chat whose load failed (#1322)
+  "The chat did not load": "Der Chat ließ sich nicht laden",
+  "Try again": "Erneut versuchen",
 };

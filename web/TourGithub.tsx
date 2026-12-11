@@ -6,6 +6,7 @@
 // the item by itself (the checklist's own check, server/routes/setup.ts); the step checks again every 3 s.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.ts';
+import { DEFAULT_APP, installUrl } from '../kit/lib/githubapp.mjs';
 import { I } from './icons.tsx';
 import { StarTick } from './StarPrompt.tsx';
 import type { TermSpec } from './Terminal.tsx';
@@ -14,13 +15,16 @@ import { Button } from './ui.tsx';
 import { reserveLoginTab } from './tourSignIn.ts';
 import { useT } from './i18n.ts';
 
-/** GitHub's page to install Taskdesk's GitHub App and pick the repositories (or change them later). */
-export const GITHUB_REPOS_URL = 'https://github.com/apps/taskdesk-agents/installations/new';
-const openRepos = () => window.open(GITHUB_REPOS_URL, '_blank', 'noopener');
+/** GitHub's page to install Taskdesk's GitHub App and pick the repositories (or change them later). A person's own app
+ *  (Settings › GitHub) has its own page: `GET /api/github/app` `installUrl`. */
+export const GITHUB_REPOS_URL = installUrl(DEFAULT_APP);
 
 /** `onKeys`: true while the terminal has the keys (the tour's own keys rest). `onLogin`: the GitHub login once known. */
 export function ConnectGithub({ onKeys, onLogin }: { onKeys: (on: boolean) => void; onLogin: (login: string | null) => void }) {
   const tr = useT();
+  const [reposUrl, setReposUrl] = useState(GITHUB_REPOS_URL);
+  useEffect(() => void api.githubApp().then((a) => setReposUrl(a.installUrl)).catch(() => {}), []);
+  const openRepos = () => window.open(reposUrl, '_blank', 'noopener');
   const [login, setLogin] = useState<string | null>(null);
   const [checked, setChecked] = useState(false);
   const [term, setTerm] = useState<TermSpec | null>(null);
@@ -59,7 +63,7 @@ export function ConnectGithub({ onKeys, onLogin }: { onKeys: (on: boolean) => vo
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [login]);
+  }, [login, reposUrl]);
 
   // G signs in, like the button (the tour's own keys still go to Back, Skip and Continue).
   useEffect(() => {

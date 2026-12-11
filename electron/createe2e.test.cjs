@@ -63,7 +63,7 @@ function flowOn(base) {
   const flow = createFlow({
     emit: (m) => models.push(structuredClone(m)),
     makeToken: () => claim.makeToken(),
-    userData: (c, kind) => claim.userData(c, kind),
+    userData: (c, kind) => claim.userData(c, kind, 'beta'), // a beta app (main.cjs passes ownChannel's channel)
     publicKeys: () => [],
     tz: 'Europe/Berlin',
     fetchImpl,
@@ -111,6 +111,7 @@ test('Hetzner end to end over HTTP: catalog, prices, create with the setup token
   assert.ok(claim.parseToken(made.claim));
   assert.ok(sent.user_data.startsWith('#cloud-config'));
   assert.ok(sent.user_data.includes(`TASKDESK_CLAIM=${made.claim}`));
+  assert.ok(sent.user_data.includes('\n      TASKDESK_UPDATE_CHANNEL=beta\n')); // the server follows the app's channel (#1104)
   // The provider token: in every request's header, in no body, in no model the page got; gone after the creation.
   assert.ok(seen.every((s) => s.auth === `Bearer ${TOKEN}`));
   assert.ok(!JSON.stringify(seen.map((s) => s.body)).includes('SECRET'));

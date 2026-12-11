@@ -50,7 +50,7 @@ jobs:
         working-directory: mesh
         run: |
           for t in darwin/arm64 darwin/amd64 windows/amd64 windows/arm64 linux/amd64 linux/arm64; do
-            GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o "/tmp/taskdesk-net-${t%/*}-${t#*/}" ./cmd/taskdesk-net
+            GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -trimpath -tags "$(cat cmd/taskdesk-net/build-tags)" -ldflags='-s -w' -o "/tmp/taskdesk-net-${t%/*}-${t#*/}" ./cmd/taskdesk-net
           done
           ls -la /tmp/taskdesk-net-*
       - name: Setup script (dry run)

@@ -2,7 +2,8 @@
 // (POST /api/tasks with `repeat`, routes/tasks.ts) both go through `addJob`, so both keep the same rules.
 import { randomUUID } from 'node:crypto';
 import { type By, activity } from './activity.ts';
-import { nameJobs, nextCron } from './runner.ts';
+import { nameJobs } from './runner.ts';
+import { nextCron, personZone, timeLabel, zoneOrNull } from './cronzone.ts';
 import { GATE_MIN_GAP, minGap } from './schedgate.ts';
 import { getTask, updateTask } from './store.ts';
 
@@ -14,13 +15,14 @@ export const isOneDateCron = (cron: string) => {
 
 export type CronCheck = { ok: true; cron: string; next: number } | { ok: false; why: 'invalid' | 'one-date' | 'often'; gap?: number };
 
-/** The rules every new job's cron meets: valid, recurring, and at most once an hour unless it has a gate. */
-export function checkCron(raw: string, gate?: string): CronCheck {
+/** The rules every new job's cron meets: valid, recurring, and at most once an hour unless it has a gate. `next` is
+ *  its next run on the wall clock of `tz` (the server's zone without one). */
+export function checkCron(raw: string, gate?: string, tz?: string | null): CronCheck {
   const cron = raw.trim().replace(/\s+/g, ' ');
-  const next = nextCron(cron, Date.now());
+  const next = nextCron(cron, Date.now(), tz);
   if (next === null) return { ok: false, why: 'invalid' };
   if (isOneDateCron(cron)) return { ok: false, why: 'one-date' };
-  const gap = minGap(cron, nextCron);
+  const gap = minGap(cron, (c, from) => nextCron(c, from, tz));
   if (!gate && gap !== null && gap < GATE_MIN_GAP) return { ok: false, why: 'often', gap };
   return { ok: true, cron, next };
 }
@@ -38,12 +40,18 @@ export type JobArgs = {
   about?: string;
   /** who set it up, for the activity row (activity.ts byOf) */
   by?: By;
+  /** the time zone of the app that set it up (`tz` in the request); none: the person's current one, kept with the job */
+  tz?: unknown;
+  /** its first run is now (New task's Repeat): Scheduled shows it as its last run */
+  ranNow?: boolean;
 };
 
 /** Adds (or, for the same cron, replaces) a job of the task. The cron must have passed `checkCron`. */
 export function addJob(taskId: string, args: JobArgs) {
-  const next = nextCron(args.cron, Date.now())!;
   const t = getTask(taskId);
+  // "Every day 9:00" is 9:00 where the person is (#1170): the app's zone, else the person's current one; kept with the job.
+  const tz = zoneOrNull(args.tz) ?? personZone(t?.owner);
+  const next = nextCron(args.cron, Date.now(), tz)!;
   const old = t?.workflow?.jobs.find((j) => j.cron === args.cron);
   const jobs = (t?.workflow?.jobs ?? []).filter((j) => j.cron !== args.cron);
   const gate = args.gate?.trim() || undefined;
@@ -53,10 +61,10 @@ export function addJob(taskId: string, args: JobArgs) {
   const fresh = args.fresh !== false;
   const connectors = fresh && args.connectors ? args.connectors : null;
   // The same cron again: the same job (its id names its state file), resumed if it was paused.
-  jobs.push({ id: old?.id ?? randomUUID().slice(0, 8), cron: args.cron, prompt: args.prompt, ...(title ? { title } : {}), ...(about ? { about } : {}), ...(old?.last ? { last: old.last } : {}), nextRunAt: next, ...(gate ? { gate } : {}), ...(fresh ? { fresh: true } : {}), ...(model ? { model } : {}), ...(connectors ? { connectors } : {}) });
+  jobs.push({ id: old?.id ?? randomUUID().slice(0, 8), cron: args.cron, prompt: args.prompt, ...(title ? { title } : {}), ...(about ? { about } : {}), ...(old?.last ? { last: old.last } : {}), nextRunAt: next, ...(tz ? { tz } : {}), ...(args.ranNow ? { lastRunAt: Date.now() } : {}), ...(gate ? { gate } : {}), ...(fresh ? { fresh: true } : {}), ...(model ? { model } : {}), ...(connectors ? { connectors } : {}) });
   updateTask(taskId, { workflow: { jobs } });
   if (!title) void nameJobs(taskId).catch(() => {});
   const extras = [gate && 'with a gate', fresh && 'fresh sessions', connectors && (connectors.length ? `connectors: ${connectors.join(', ')}` : 'no connectors'), model].filter(Boolean).join(', ');
-  activity(taskId, 'schedule', `${old?.paused ? 'Resumed' : 'Scheduled'} ${args.cron}${extras ? ` (${extras})` : ''}, next run ${new Date(next).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`, args.by ? { by: args.by } : undefined);
-  return { next, fresh, connectors, task: t };
+  activity(taskId, 'schedule', `${old?.paused ? 'Resumed' : 'Scheduled'} ${args.cron}${extras ? ` (${extras})` : ''}, next run ${timeLabel(next, tz)}${tz ? ` (${tz})` : ''}`, args.by ? { by: args.by } : undefined);
+  return { next, fresh, connectors, task: t, tz };
 }

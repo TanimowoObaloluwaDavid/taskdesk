@@ -16,7 +16,7 @@ process.env.TASKDESK_CLAUDE = path.join(dir, 'no-claude');
 const store = await import('./store.ts');
 const { taskdeskTools, callApi } = await import('./tools.ts');
 const { fireReminders } = await import('./runner.ts');
-const { resolveRemind } = await import('./routes/tasks.ts');
+const { resolveRemind, remindLabel } = await import('./routes/tasks.ts');
 const { LOCAL_CTX } = await import('./ctx.ts');
 const { viewOf } = await import('../web/view.ts');
 const { remindAtOf, cardPresets } = await import('../web/when.ts');
@@ -147,6 +147,45 @@ test('resolveRemind: at text and until number', () => {
   assert.deepEqual(resolveRemind(t, { until: now + 5 }, now), { until: now + 5, then: null });
   assert.deepEqual(resolveRemind(t, { until: String(now + 5) }, now), { until: now + 5, then: null });
   assert.ok('error' in resolveRemind(t, { step: 0 }, now));
+});
+
+test("an option in words keeps the time the app read in the person's zone; relative and ISO stay the server's (#949)", async () => {
+  const t = newTask();
+  await tools(t.id)('ask_user').handler({
+    question: 'Q',
+    options: [
+      { label: 'Tomorrow', kind: 'remind', at: 'tomorrow 9:00', reply: 'Go on' },
+      { label: 'Later', kind: 'remind', at: '+2h' },
+      { label: 'ISO', kind: 'remind', at: '2099-01-01T09:00:00Z' },
+    ],
+  });
+  const ask = store.getEvents(t.id).find((e) => e.kind === 'ask')!;
+  const now = Date.now();
+  // The browser in California read "tomorrow 9:00" as 9:00 there: that time is stored, not 9:00 in the server's zone.
+  const inCalifornia = now + 17 * H;
+  assert.deepEqual(resolveRemind(t, { askId: ask.id, option: 0, until: inCalifornia }, now), { until: inCalifornia, then: { reply: 'Go on', askId: ask.id } });
+  // A click without a time (an older app, the API): the server's zone, as before.
+  assert.equal((resolveRemind(t, { askId: ask.id, option: 0 }, now) as { until: number }).until, remindAtOf('tomorrow 9:00', now));
+  // Relative and ISO times mean the same everywhere and count from the click: the app's value does not matter.
+  assert.equal((resolveRemind(t, { askId: ask.id, option: 1, until: now + 5 * H }, now) as { until: number }).until, now + 2 * H);
+  assert.equal((resolveRemind(t, { askId: ask.id, option: 2, until: now + 5 * H }, now) as { until: number }).until, Date.parse('2099-01-01T09:00:00Z'));
+  // Still never the past.
+  assert.ok('error' in resolveRemind(t, { askId: ask.id, option: 0, until: now - H }, now));
+
+  // The whole route: the stored time is the app's, and the activity row names it in the app's zone.
+  const at = Date.parse('2099-03-02T17:00:00Z'); // 09:00 in Los Angeles
+  assert.equal((await callApi(LOCAL_CTX, 'POST', `/api/tasks/${t.id}/remind`, { askId: ask.id, option: 0, until: at, tz: 'America/Los_Angeles' })).status, 200);
+  assert.equal(store.getTask(t.id)!.remindAt, at);
+  const row = store.getEvents(t.id).find((e) => e.kind === 'activity' && e.act === 'remind') as { text: string };
+  assert.match(row.text, /Mon 2 Mar, 09:00/);
+});
+
+test("remindLabel: the app's time zone, else the server's", () => {
+  const at = Date.parse('2099-03-02T17:00:00Z');
+  assert.match(remindLabel(at, 'America/Los_Angeles'), /Mon 2 Mar, 09:00/);
+  assert.match(remindLabel(at, 'Europe/Berlin'), /Mon 2 Mar, 18:00/);
+  assert.equal(remindLabel(at, 'Not/AZone'), remindLabel(at));
+  assert.equal(remindLabel(at, 42), remindLabel(at));
 });
 
 test('every quick pick of a done card hides the task in Reminders until then (Alice, 21.11.)', async () => {

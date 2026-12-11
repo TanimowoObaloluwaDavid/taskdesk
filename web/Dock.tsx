@@ -156,11 +156,7 @@ function DockAsk({ p, ask }: { p: DockProps; ask: AskEv }) {
   };
   useDockKey(on && !paged, (n) => pick(n - 1));
   const text = !paged && wantsText(ask);
-  // A card that wants text: the reply box is its answer field.
-  const onWrite = p.onWrite;
-  useEffect(() => {
-    if (text && on) onWrite();
-  }, [text, on, ask.id, onWrite]);
+  // A card that wants text does not open or focus the reply box by itself: after a send the next card must not steal the focus (↵ or a click opens it).
   const recommendedTag = !approval && opts.length > 1 && !/recommend/i.test(opts[0].o.label + (opts[0].o.description ?? ""));
   const an = ask.commands.length + 1;
   return (

@@ -9,7 +9,7 @@ import dev.taskdesk.mobile.api.TaskItem
  */
 object IssueRules {
     val STATUSES = listOf("backlog", "todo", "progress", "review", "done", "canceled")
-    private val NAMES = mapOf("backlog" to "Todo", "todo" to "To do", "progress" to "Doing", "review" to "To check", "done" to "Done", "canceled" to "Won't do")
+    private val NAMES = mapOf("backlog" to "Backlog", "todo" to "To do", "progress" to "Doing", "review" to "To check", "done" to "Done", "canceled" to "Won't do")
     val PRIORITIES = listOf("No priority", "Urgent", "High", "Medium", "Low")
     /** The list's sections by status: active work first (web/issues.ts LIST_ORDER); Done and Canceled fold below. */
     val LIST_ORDER = listOf("progress", "review", "todo", "backlog", "done", "canceled")

@@ -114,7 +114,7 @@ test("Apple's Command Line Tools: optional, never part of ready or progress unti
   assert.equal(inst.isReady(idle), true);
   assert.equal(inst.progressOf(idle), 1);
   assert.equal(inst.nowLine(idle), 'Everything is installed.');
-  assert.deepEqual(inst.counted(idle).map((i) => i.id), ['claude', 'gh', 'cua']);
+  assert.deepEqual(inst.counted(idle).map((i) => i.id), ['claude', 'gh']);
   // Started on its own click: it counts while it runs and says where to finish it; ready stays true.
   const running = [it('claude', 'present'), it('clt', 'running')];
   assert.equal(inst.progressOf(running), 0.75);
@@ -127,7 +127,8 @@ test("Apple's Command Line Tools: optional, never part of ready or progress unti
 
 test("the main Install leaves Apple's tools out; the item says it is optional", () => {
   const none = () => false;
-  assert.deepEqual(inst.todoOf('darwin', undefined, none), ['claude', 'gh', 'cua']);
+  assert.deepEqual(inst.todoOf('darwin', undefined, none), ['claude', 'gh']);
+  assert.deepEqual(inst.todoOf('darwin', ['cua'], none), ['cua'], 'Cua Driver only when named (the yes to computer use)');
   assert.deepEqual(inst.todoOf('darwin', ['clt'], none), ['clt']);
   assert.deepEqual(inst.todoOf('darwin', ['clt'], (id) => id === 'clt'), []);
   assert.deepEqual(inst.todoOf('linux', ['clt'], none), []);
@@ -138,7 +139,7 @@ test("the main Install leaves Apple's tools out; the item says it is optional", 
   // Not a Mac here: never "present" (xcode-select is only asked on macOS).
   assert.equal(clt.state, 'missing');
   assert.match(clt.about, /^Optional: git for agents/);
-  assert.equal(inst.installStatus('darwin').items.filter((i) => i.optional).length, 1);
+  assert.deepEqual(inst.installStatus('darwin').items.filter((i) => i.optional).map((i) => i.id), ['cua', 'clt']);
 });
 
 test("waiting for Apple's installer: done once the tools are there, failed once its window closed without them", async () => {

@@ -445,6 +445,16 @@ export function useMac(): MacPage | null {
 
 const macOnline = (p: MacPage | null) => p?.side === "server" && p.online;
 
+/** On a past card's command that never ran: the card was answered by a message, not by running it. */
+export function NotRun() {
+  const tr = useT();
+  return (
+    <Badge tone="warn" size="sm" className="not-run" tip={tr("The card was answered without running this command")}>
+      {tr("Command not run")}
+    </Badge>
+  );
+}
+
 /** A command of a card that runs on the person's Mac. */
 export function MacCmd({
   c,
@@ -456,6 +466,7 @@ export function MacCmd({
   tip,
   onRun,
   cardButtons,
+  notRun,
 }: {
   c: Command;
   run?: Ev<"command">;
@@ -467,6 +478,8 @@ export function MacCmd({
   onRun: () => void;
   /** A run_on_mac card: its options (Run on my computer / Always / Don't run) start it; the button only shows the state. */
   cardButtons?: boolean;
+  /** A past card answered without this command running (a written answer): says so, so it is not taken for done. */
+  notRun?: boolean;
 }) {
   const tr = useT();
   const mac = useMac();
@@ -491,6 +504,7 @@ export function MacCmd({
         </Badge>
         {c.label}
         {c.secret && <Badge>{tr("secret")}</Badge>}
+        {notRun && !run && !shown && <NotRun />}
         {run && (
           <span className={`cmd-state ${ok ? "ok" : "failed"}`} data-tip={tr("Last run on the computer: exit code {code}", { code: run.exitCode ?? tr("none") })}>
             {ok ? <I.check /> : "✗"} {tr("exit {code}", { code: run.exitCode ?? "–" })}

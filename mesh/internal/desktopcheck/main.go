@@ -1,7 +1,8 @@
 // desktopcheck: a whole Taskdesk network on one machine for the desktop app's check (scripts/mesh-desktop-check.sh):
 // a DERP relay, the pinned Headscale (HEADSCALE_BIN), and a stand-in Taskdesk server on the network ("taskdesk", tagged
 // like the real one) whose page names the login that reached it. It prints one join code per line for the person
-// alice@taskdesk.invalid (as server/mesh.ts makes them), one per -codes, and runs until stdin closes.
+// alice@taskdesk.invalid (as server/mesh.ts makes them), one per -codes, then -bob codes for a second person,
+// bob@taskdesk.invalid (the same computer joins again as another person, #1112), and runs until stdin closes.
 //
 // Not shipped: only CI and a developer run it (go run ./internal/desktopcheck).
 package main
@@ -46,6 +47,7 @@ func must(err error) {
 
 func main() {
 	codes := flag.Int("codes", 2, "how many join codes to print")
+	bobCodes := flag.Int("bob", 0, "how many join codes for a second person to print after alice's")
 	flag.Parse()
 	bin := os.Getenv("HEADSCALE_BIN")
 	if bin == "" {
@@ -166,6 +168,13 @@ unix_socket_permission: "0770"
 	for i := 0; i < *codes; i++ {
 		q := url.Values{"control": {control}, "target": {"taskdesk.mesh.internal:80"}, "key": {keyFor(alice)}}
 		fmt.Println("taskdesk://join?" + q.Encode())
+	}
+	if *bobCodes > 0 {
+		bob := user("bob@taskdesk.invalid")
+		for i := 0; i < *bobCodes; i++ {
+			q := url.Values{"control": {control}, "target": {"taskdesk.mesh.internal:80"}, "key": {keyFor(bob)}}
+			fmt.Println("taskdesk://join?" + q.Encode())
+		}
 	}
 	// Until the script is done.
 	io.Copy(io.Discard, bufio.NewReader(os.Stdin))

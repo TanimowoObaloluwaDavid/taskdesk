@@ -37,6 +37,7 @@ import { type CuaConnector, cuaConnector, spawnAllowed } from './computercua.ts'
 import { getSettings, saveSettings, userName } from './settings.ts';
 import { computerUseOn } from '../web/features.ts';
 import { accountsForMac, loginForMac, macAccountReport } from './accounts.ts';
+import { noteDevice } from './devices.ts';
 
 const FILE = path.join(DATA_DIR, 'mac.json');
 const LOG = path.join(DATA_DIR, 'mac-log.jsonl');
@@ -668,7 +669,7 @@ function attach(ws: WebSocket, person: string | null, node: MacNode) {
   }, BEAT_MS);
   ws.on('message', (raw) => {
     heard();
-    let m: { t?: string; host?: string; version?: string; agent?: string; id?: string; exitCode?: number | null; output?: string; ms?: number; error?: string; d?: string; code?: number | null; signal?: string | null; platform?: unknown } & Partial<Record<keyof MacInfo, unknown>>;
+    let m: { t?: string; host?: string; version?: string; commit?: string; channel?: string; agent?: string; id?: string; exitCode?: number | null; output?: string; ms?: number; error?: string; d?: string; code?: number | null; signal?: string | null; platform?: unknown } & Partial<Record<keyof MacInfo, unknown>>;
     try {
       m = JSON.parse(String(raw));
     } catch {
@@ -704,6 +705,9 @@ function attach(ws: WebSocket, person: string | null, node: MacNode) {
         save(d);
       }
       if (mine) {
+        // Settings › General › Versions (devices.ts): a Mac's own service says its version and channel. Windows and
+        // Linux computers are the desktop app, which reports itself from its page.
+        if ((node.platform ?? 'mac') === 'mac') noteDevice(person, { kind: 'computer', id: node.id, name: conn.host || node.name, version: conn.version, commit: m.commit, channel: m.channel });
         if (conn.host && mine.hostName !== conn.host) {
           mine.hostName = conn.host;
           syncLegacy(d, key);

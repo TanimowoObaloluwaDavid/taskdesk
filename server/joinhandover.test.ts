@@ -174,6 +174,28 @@ test('a server set up before keeps its own name and tour; the chat still moves',
   assert.ok((m.body as { task: string }).task);
 });
 
+test('a join from the first screen, before the computer\'s tour ran: the server\'s own tour starts', async () => {
+  fs.writeFileSync(PEOPLE, JSON.stringify({ people: [person('admin', 'Admin', true), person('kim', 'Kimberly', false), person('lea', 'Lea', false)] }));
+  (await import('./people.ts')).reloadPeople();
+  assert.equal(getSettings('lea').onboardedAt, null);
+  const early = bundle({ id: 'move-lea-0001', name: 'Lea', tour: { marks: {} }, onboardedAt: null, task: null, logins: { claude: null, github: null } });
+  const r = await callApi(ctx('lea'), 'POST', '/api/join-handover', { bundle: early });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(getSettings('lea').onboardedAt, null, 'the tour did not run anywhere: it starts on the server');
+  assert.equal(loadTour('lea').finishedAt, undefined);
+  assert.ok((r.body as { moved: string[] }).moved.includes('the setup checklist'));
+  assert.ok(!(r.body as { moved: string[] }).moved.some((m) => m.includes('welcome tour')));
+});
+
+test('pure: the tour finishes only when it finished on a side', () => {
+  assert.equal(j.mergedTour({ marks: {} }, { marks: {} }).finishedAt, undefined);
+  assert.equal(j.mergedTour({ marks: {} }, { marks: {}, finishedAt: 5, finishedBy: 'agent' }).finishedAt, 5);
+  assert.equal(j.mergedTour({ marks: {}, finishedAt: 7 }, null).finishedAt, 7);
+  assert.equal(j.tourDoneThere({ tour: { marks: {} }, onboardedAt: null }), false);
+  assert.equal(j.tourDoneThere({ tour: { marks: {} }, onboardedAt: 3 }), true);
+  assert.equal(j.tourDoneThere({ tour: { marks: {}, finishedAt: 3 }, onboardedAt: null }), true);
+});
+
 test('pure: events, settings, items, the note', () => {
   const many = [{ kind: 'user', text: 'goal' }, ...Array.from({ length: 500 }, (_, i) => ({ kind: 'assistant', text: `a${i}` }))] as never;
   const ev = j.movedEvents(many);
@@ -188,6 +210,10 @@ test('pure: events, settings, items, the note', () => {
   assert.match(note.split('\n')[0], /^Moved from laptop to this server/);
   assert.doesNotMatch(note, /⇧A › Add account/, 'Claude is ready here: no sign-in line');
   assert.match(note, /POST \/api\/server-security/);
+  // #1282: the first person of a new server is "Admin" until they say their name: the note never calls them that.
+  const admin = j.movedNote({ name: 'Admin', from: 'laptop', result: { moved: [], signIn: [], failed: [] }, claudeReady: true, githubReady: false, security: false });
+  assert.doesNotMatch(admin, /Admin/);
+  assert.match(admin, /the person set up Taskdesk on laptop/);
 });
 
 test('connectors, memory and CLAUDE.md go through the kit as the person; its report becomes the lines', async () => {

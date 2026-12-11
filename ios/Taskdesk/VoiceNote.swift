@@ -360,6 +360,12 @@ struct VoiceBubble: View {
     /// The message's text without its attachments: the typed part, and once done also the transcript.
     let text: String
     let fill: Color
+    /// Cancel or Transcribe again was tapped and its call runs: the button is off.
+    var busy = false
+    /// Cancel while it transcribes (POST voice-cancel) and Transcribe again once it failed, was cancelled or heard
+    /// nothing (POST voice-retry); `look` says which one shows (#1254, as on the web).
+    var cancel: (() -> Void)? = nil
+    var retry: (() -> Void)? = nil
     @EnvironmentObject private var store: Store
     @ObservedObject private var player = VoicePlayer.shared
 
@@ -369,21 +375,57 @@ struct VoiceBubble: View {
 
     private var pending: Bool { voice.state == "pending" }
 
+    /// The bubble's line and its button, the same rule as web/voice.ts `voiceBubble` and Android's `VoiceRules`
+    /// (web/voicebubble.cases.json, `VoiceBubbleTests`). A message still on its way (no id yet) has no button.
+    enum Note: String { case transcribing, empty, cancelled, stopped, failed, text }
+    enum Action: String { case cancel, retry }
+    static func look(_ v: ChatEvent.VoiceInfo) -> (note: Note, action: Action?) {
+        let note: Note
+        switch v.state {
+        case "pending": note = .transcribing
+        case "empty": note = .empty
+        case "failed": note = v.error == "Cancelled" ? .cancelled : v.error == "Stopped" ? .stopped : .failed
+        default: note = .text
+        }
+        let onService = !v.id.isEmpty && v.id != "local"
+        let action: Action? = !onService ? nil : note == .transcribing ? .cancel : note == .text ? nil : .retry
+        return (note, action)
+    }
+
     var body: some View {
+        let look = Self.look(voice)
         VStack(alignment: .leading, spacing: 6) {
             header
-            switch voice.state {
-            case "pending":
+            switch look.note {
+            case .transcribing:
                 if !text.isEmpty { words(text) }
                 VoiceTranscribing()
-            case "empty":
+            case .empty:
                 if !text.isEmpty { words(text) }
                 note(tr("Nothing heard"), icon: "speaker.slash")
-            case "failed":
+            case .cancelled:
+                if !text.isEmpty { words(text) }
+                note(tr("Cancelled · the agent has the audio"), icon: "xmark.circle")
+            case .stopped:
+                if !text.isEmpty { words(text) }
+                note(tr("Stopped · not sent to the agent"), icon: "stop.circle")
+            case .failed:
                 if !text.isEmpty { words(text) }
                 note(tr("Could not transcribe. The agent got the recording."), icon: "exclamationmark.triangle")
-            default:
+            case .text:
                 words(text.isEmpty ? voice.text ?? "" : text)
+            }
+            if let action = look.action, let run = action == .cancel ? cancel : retry {
+                Button(action: run) {
+                    Label(action == .cancel ? tr("Cancel") : tr("Transcribe again"), systemImage: action == .cancel ? "xmark" : "arrow.clockwise")
+                }
+                .font(.caption.weight(.semibold)).foregroundStyle(Palette.ink)
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(Palette.surfaceStrong, in: Capsule())
+                .buttonStyle(.plain)
+                .disabled(busy)
+                .opacity(busy ? 0.5 : 1)
+                .accessibilityHint(action == .cancel ? tr("Stops transcribing; the agent gets the recording and the task goes on") : tr("Transcribes the recording again; the agent gets the text"))
             }
         }
         .padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 10)
@@ -476,6 +518,7 @@ struct VoiceBubble: View {
             e(3, "", .init(id: "v3", seconds: 41, state: "failed", error: "timeout")),
             e(4, "About the invoice:", .init(id: "v4", seconds: 9, state: "pending")),
             e(5, "", .init(id: "v5", seconds: 72, state: "pending")),
+            e(6, "", .init(id: "v6", seconds: 12, state: "failed", error: "Cancelled")),  // i18n-ignore: the server's error code
         ]
     }
     #endif
@@ -499,7 +542,7 @@ final class VoicePlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     func toggle(_ id: String, api: API?) {
         if current == id, let p = player {
-            if p.isPlaying { p.pause(); playing = false; stopTicker() } else { start(p) }
+            if p.isPlaying { p.pause(); playing = false; stopTicker(); MediaAudio.shared.end(.voiceNote) } else { start(p) }
             return
         }
         stop()
@@ -537,10 +580,9 @@ final class VoicePlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     private func start(_ p: AVAudioPlayer) {
-        let session = AVAudioSession.sharedInstance()
-        // Plays through the speaker also with the silent switch on, as voice messages do.
-        try? session.setCategory(.playback, mode: .spokenAudio)
-        try? session.setActive(true)
+        // Plays through the speaker also with the silent switch on, as voice messages do. The shared session: a video
+        // that plays at the same time keeps it, and neither ends the other's sound (MediaAudio).
+        MediaAudio.shared.begin(.voiceNote)
         p.play()
         playing = true
         stopTicker()
@@ -554,6 +596,7 @@ final class VoicePlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     func stop() {
         player?.stop()
+        MediaAudio.shared.end(.voiceNote)
         player = nil
         playing = false
         loading = false
@@ -572,7 +615,7 @@ final class VoicePlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
             self.playing = false
             self.time = 0
             self.stopTicker()
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            MediaAudio.shared.end(.voiceNote)
         }
     }
 }

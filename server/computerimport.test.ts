@@ -44,7 +44,7 @@ fs.writeFileSync(
 );
 
 const ci = await import('./computerimport.ts');
-const { PW_FILE, parseScan, partsOf, ghLogin, claudeStatus, kitNamesOf, collectScript, parseCollect, kitInput, resultsOf, summaryOf, SCAN_SH, SCAN_PS } = ci;
+const { PW_FILE, parseScan, partsOf, ghLogin, claudeStatus, kitNamesOf, collectScript, parseCollect, kitInput, resultsOf, summaryOf, SCAN_SH, SCAN_PS, PW_SH, GITCFG_SH, scanSh, looksForPasswords } = ci;
 
 // --- The whole way: a Linux desktop on the channel --------------------------------------------------------------
 
@@ -127,11 +127,11 @@ test('the list: Claude and GitHub are guides, never copied; parts without the co
   assert.equal(ready.find((x) => x.id === 'claude')?.here, true);
   assert.equal(ready.find((x) => x.id === 'github')?.guide, undefined);
   // Windows: no command line there; a password file goes through Settings › Passwords.
-  const win = partsOf(parseScan('kit\tnone\npwfile\t10\tC:\\Users\\a\\Downloads\\passwords.csv\n'), here({ platform: 'windows', vaults: [{ slug: 'v', name: 'V' }] }));
+  const win = partsOf(parseScan('kit\tnone\npwlook\t1\npwfile\t10\tC:\\Users\\a\\Downloads\\passwords.csv\n'), here({ platform: 'windows', vaults: [{ slug: 'v', name: 'V' }] }));
   assert.match(win.find((x) => x.id === 'connectors')?.why ?? '', /Mac or Linux/);
   assert.equal(win.find((x) => x.id === 'passwords')?.importable, false);
   // Passwords: a vault to pick, never ticked by itself; no vault yet: make one first. Off here: no row.
-  const pw = parseScan('pwfile\t10\t/home/a/Downloads/passwords.csv\n');
+  const pw = parseScan('pwlook\t1\npwread\tDownloads\npwfile\t10\t/home/a/Downloads/passwords.csv\n');
   assert.deepEqual(partsOf(pw, here({ vaults: [{ slug: 'v', name: 'V' }] })).find((x) => x.id === 'passwords')?.tick, false);
   assert.equal(partsOf(pw, here({ vaults: [] })).find((x) => x.id === 'passwords')?.why, 'Make a vault first');
   assert.equal(partsOf(pw, here({ vaults: null })).find((x) => x.id === 'passwords'), undefined);
@@ -169,13 +169,92 @@ test('the scan script runs in sh and reads names only', () => {
   fs.writeFileSync(path.join(h, '.gitconfig'), '[user]\n\tname = Scan Test\n');
   fs.mkdirSync(path.join(h, '.local'));
   fs.symlinkSync(bin, path.join(h, '.local', 'bin'));
-  const r = spawnSync('/bin/sh', ['-s'], { input: SCAN_SH, env: { ...process.env, HOME: h }, encoding: 'utf8' });
+  const r = spawnSync('/bin/sh', ['-s'], { input: scanSh(true), env: { ...process.env, HOME: h }, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   const s = parseScan(r.stdout);
   assert.equal(s.claudeMd, 8);
   assert.equal(s.gitName, 'Scan Test');
   assert.deepEqual(s.pwFiles.map((f) => f.name), ['Chrome Passwords.csv']);
+  assert.deepEqual([s.pwLooked, s.pwRead, s.pwDenied], [true, ['Downloads'], []]);
   assert.ok(typeof s.kit === 'object', `the kit answered: ${r.stdout}`);
+  // Without the look (a Mac before the person's click): Downloads, Desktop and Documents are not touched at all.
+  const r2 = spawnSync('/bin/sh', ['-s'], { input: scanSh(false), env: { ...process.env, HOME: h }, encoding: 'utf8' });
+  assert.equal(r2.status, 0, r2.stderr);
+  const s2 = parseScan(r2.stdout);
+  assert.equal(s2.gitName, 'Scan Test');
+  assert.deepEqual([s2.pwLooked, s2.pwFiles], [false, []]);
+  for (const d of ['Downloads', 'Desktop', 'Documents']) assert.ok(!SCAN_SH.includes(d), `the base scan names no ${d}`);
+  assert.ok(PW_SH.includes('Downloads'));
+});
+
+test('git name and email: on a Mac without the Command Line Tools the scan never runs the /usr/bin/git stub', { skip: fs.existsSync('/usr/bin/git') ? false : 'needs /usr/bin/git' }, () => {
+  const h = fs.mkdtempSync(path.join(dir, 'scanclt-'));
+  fs.writeFileSync(path.join(h, '.gitconfig'), '[core]\n\tname = Not This\n[User]\n  name = Ann File\n  email = old@example.com\n\temail="ann@example.com"\n');
+  // What git itself answers here (GIT_CONFIG_GLOBAL points it elsewhere; the file read never looks there).
+  fs.writeFileSync(path.join(h, 'other.gitconfig'), '[user]\n\tname = Ann Git\n');
+  // A "Mac": uname says Darwin, /usr/bin/xcode-select is missing (as without the tools), git resolves to /usr/bin/git.
+  const mac = fs.mkdtempSync(path.join(dir, 'fakemac-'));
+  fs.writeFileSync(path.join(mac, 'uname'), '#!/bin/sh\necho Darwin\n', { mode: 0o755 });
+  const env = (PATH: string) => ({ HOME: h, PATH, GIT_CONFIG_GLOBAL: path.join(h, 'other.gitconfig') });
+  const sh = (PATH: string, what: string) => spawnSync('/bin/sh', ['-c', `${GITCFG_SH}gitcfg ${what}`], { env: env(PATH), encoding: 'utf8' }).stdout.trim();
+  assert.equal(sh(`${mac}:/usr/bin:/bin`, 'name'), 'Ann File', 'the file, not git');
+  assert.equal(sh(`${mac}:/usr/bin:/bin`, 'email'), 'ann@example.com', 'the [user] section, case-insensitive, last value, quotes off');
+  assert.equal(sh('/usr/bin:/bin', 'name'), 'Ann Git', 'off a Mac: git itself');
+  // A git of the person's own (Homebrew) on a Mac: used as is.
+  const brew = fs.mkdtempSync(path.join(dir, 'brew-'));
+  fs.writeFileSync(path.join(brew, 'git'), '#!/bin/sh\necho brew-git\n', { mode: 0o755 });
+  assert.equal(sh(`${mac}:${brew}:/usr/bin:/bin`, 'name'), 'brew-git');
+  // The whole scan as such a Mac: the name and email come from the file.
+  const r = spawnSync('/bin/sh', ['-s'], { input: scanSh(false), env: env(`${mac}:/usr/bin:/bin`), encoding: 'utf8' });
+  assert.deepEqual([parseScan(r.stdout).gitName, parseScan(r.stdout).gitEmail], ['Ann File', 'ann@example.com']);
+  assert.ok(!/(^|[;&|\n]\s*)git /m.test(SCAN_SH.replace(GITCFG_SH, '')), 'no other git call in the scan');
+});
+
+test('a password export: a Mac looks only after the click and says first that macOS asks; a folder not allowed is not "no file"', () => {
+  assert.equal(looksForPasswords('mac', false), false);
+  assert.equal(looksForPasswords('mac', true), true);
+  assert.equal(looksForPasswords('linux', false), true);
+  assert.equal(looksForPasswords('windows', false), true);
+  const pwOf = (out: string, o: Partial<import('./computerimport.ts').HereState> = {}) => partsOf(parseScan(out), here(o)).find((x) => x.id === 'passwords')!;
+  // Not looked yet (a Mac): the line names the prompts and what to click; a button, no tick box.
+  const first = pwOf('kit\tnone\n');
+  assert.equal(first.look, 'first');
+  assert.equal(first.importable, false);
+  assert.match(first.detail, /macOS asks once for each folder: click Allow/);
+  // All three not allowed: says so, and how to allow it; never "No export file".
+  const denied = pwOf('pwlook\t1\npwdenied\tDownloads\npwdenied\tDesktop\npwdenied\tDocuments\n');
+  assert.equal(denied.detail, 'Not allowed to look in Downloads, Desktop or Documents');
+  assert.match(denied.why ?? '', /Privacy & Security › Files and Folders/);
+  assert.equal(denied.look, 'again');
+  // Some allowed, nothing there.
+  const some = pwOf('pwlook\t1\npwread\tDownloads\npwdenied\tDesktop\n');
+  assert.equal(some.detail, 'No export file in the folders Taskdesk was allowed to look in');
+  // All allowed, nothing there: the old line, with Look again on a Mac only.
+  const none = pwOf('pwlook\t1\npwread\tDownloads\npwread\tDesktop\npwread\tDocuments\n');
+  assert.match(none.detail, /^No export file of a password manager/);
+  assert.equal(none.look, 'again');
+  assert.equal(pwOf('pwlook\t1\npwread\tDownloads\n', { platform: 'linux' }).look, undefined);
+  assert.equal(pwOf('pwlook\t1\npwdenied\tDownloads\n', { platform: 'linux' }).why, undefined, 'no System Settings hint off a Mac');
+  // A file found where allowed: importable as before.
+  const found = pwOf('pwlook\t1\npwread\tDownloads\npwdenied\tDesktop\npwfile\t10\t/Users/a/Downloads/passwords.csv\n', { vaults: [{ slug: 'v', name: 'V' }] });
+  assert.equal(found.importable, true);
+  // Only known folder names count, each once.
+  assert.deepEqual(parseScan('pwdenied\tDownloads\npwdenied\tDownloads\npwdenied\t/etc\n').pwDenied, ['Downloads']);
+});
+
+test('the look tells a folder it may not read from an empty one', { skip: process.getuid?.() === 0 ? 'root reads every folder' : false }, () => {
+  const h = fs.mkdtempSync(path.join(dir, 'scandenied-'));
+  for (const d of ['Downloads', 'Desktop']) fs.mkdirSync(path.join(h, d));
+  fs.writeFileSync(path.join(h, 'Desktop', 'passwords.csv'), 'x\n');
+  fs.chmodSync(path.join(h, 'Desktop'), 0o000);
+  try {
+    const r = spawnSync('/bin/sh', ['-s'], { input: scanSh(true), env: { ...process.env, HOME: h, PATH: '/usr/bin:/bin' }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    const s = parseScan(r.stdout);
+    assert.deepEqual([s.pwRead, s.pwDenied, s.pwFiles], [['Downloads'], ['Desktop'], []]);
+  } finally {
+    fs.chmodSync(path.join(h, 'Desktop'), 0o755);
+  }
 });
 
 test('a person imports from their Linux desktop; an agent cannot; no key in an answer', async () => {
@@ -255,7 +334,7 @@ test('a crafted file name or git name cannot add or replace scan lines; the firs
   fs.writeFileSync(path.join(h, 'Downloads', 'passwords\nkit\t{"v":1,"connectors":{"names":["evil"]}}\n.csv'), 'x\n');
   fs.writeFileSync(path.join(h, 'Downloads', 'passwords\tx.csv'), 'x\n');
   fs.writeFileSync(path.join(h, '.gitconfig'), '[user]\n\tname = "Alex\\nhost\\tfake"\n');
-  const r = spawnSync('/bin/sh', ['-s'], { input: SCAN_SH, env: { ...process.env, HOME: h, PATH: '/usr/bin:/bin' }, encoding: 'utf8' });
+  const r = spawnSync('/bin/sh', ['-s'], { input: scanSh(true), env: { ...process.env, HOME: h, PATH: '/usr/bin:/bin' }, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   assert.ok(!/^host\tfake/m.test(r.stdout), r.stdout);
   assert.ok(!r.stdout.includes('evil'), r.stdout);

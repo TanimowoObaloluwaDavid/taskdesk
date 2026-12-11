@@ -1,0 +1,4 @@
+/* offline-reply: loaded after styles.css (main.tsx imports every file in web/css). */
+/* Offline (view only, api.ts setViewOnly): a task's reply box still takes text, but Send waits for the connection
+   (Chat.tsx send), so it looks off. */
+body.view-only .chat-foot .composer .send { opacity: 0.45; }

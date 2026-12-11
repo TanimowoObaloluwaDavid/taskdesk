@@ -234,7 +234,7 @@ function createFlow(deps) {
         size: v.size,
         vps,
         // Hostinger runs a post-install script (a shell script); the others take cloud-config.
-        userData: deps.userData(rec.claim, kind),
+        userData: await deps.userData(rec.claim, kind),
         key,
         requestId: rec.id,
         retry,
@@ -243,7 +243,7 @@ function createFlow(deps) {
         // The lookup missed: the next server gets a new setup token (the old one may sit in a server we never see).
         onMiss: async () => {
           store.write((rec = { ...rec, ...(await fresh()), sent: false }));
-          return deps.userData(rec.claim, kind);
+          return await deps.userData(rec.claim, kind);
         },
         onSent: () => store.write((rec = { ...rec, sent: true, sentAt: now() })),
         onMade: (made) => {

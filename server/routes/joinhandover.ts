@@ -21,14 +21,15 @@ import { actingPerson, ctxPerson } from '../authz.ts';
 import { DATA_DIR, addEvent, broadcast, getEvents, getTask } from '../store.ts';
 import { activity } from '../activity.ts';
 import { adoptSettings, getSettings, saveSettings, setOwnName, userName } from '../settings.ts';
-import { loadTour, saveTour } from '../onboarding.ts';
+import { loadTour, saveTour, tourDeveloper } from '../onboarding.ts';
+import { featuresOf } from '../../web/features.ts';
 import { loadStored, saveStored } from '../setupitems.ts';
 import { claudeBin } from '../runner.ts';
 import { modelsReady } from '../modelready.ts';
 import { githubLoginSettled } from '../github.ts';
 import { claudeStatus, runKitAs } from '../computerimport.ts';
 import { serverSecurity, securityDone } from '../serversecurity.ts';
-import { BUNDLE_V, checkBundle, kitImport, mergedItems, mergedTour, movedEvents, movedNote, movedSettings, type Bundle, type MoveResult } from '../joinhandover.ts';
+import { BUNDLE_V, checkBundle, kitImport, mergedItems, mergedTour, movedEvents, movedNote, movedSettings, tourDoneThere, type Bundle, type MoveResult } from '../joinhandover.ts';
 import { startMovedSetup } from './setup.ts';
 import { adoptMovedAccount, localTokensForMove } from '../accounts.ts';
 import { startMovedSignIns } from '../movedsignin.ts';
@@ -166,18 +167,25 @@ export async function applyBundle(ctx: Ctx, person: string | null, b: Bundle): P
   const failed: string[] = [];
   // A server whose own tour is done already (the person set it up there before): its name and tour stay.
   const fresh = getSettings(person).onboardedAt === null;
+  // A join from the desktop app's first screen, before its tour ran: the server's own tour runs (name, use, model).
+  const toured = tourDoneThere(b);
   if (b.name && fresh && setOwnName(b.name, person)) {
     moved.push(`your name (${b.name})`);
     broadcast({ type: 'me', ...(person ? { person } : {}) });
   }
   if (Object.keys(b.settings).length) {
-    adoptSettings(b.settings, person);
+    // Features merge: a switch set on the server (the tour's Developer answer) stays unless the computer set it too.
+    const features = b.settings.features ? { features: { ...getSettings(person).features, ...featuresOf(b.settings.features) } } : {};
+    adoptSettings({ ...b.settings, ...features }, person);
     moved.push('your settings');
   }
   const tour = mergedTour(loadTour(person), b.tour);
-  if (fresh) saveSettings({ onboardedAt: Date.now() }, person);
+  // The computer's answer to "How will you use Taskdesk?" is the Developer switch here too (when none is set yet).
+  const dev = tourDeveloper(tour);
+  if (dev !== undefined && typeof getSettings(person).features.developer !== 'boolean') saveSettings({ features: { ...getSettings(person).features, developer: dev } }, person);
+  if (fresh && toured) saveSettings({ onboardedAt: Date.now() }, person);
   saveStored(person, mergedItems(loadStored(person), b.items));
-  moved.push('the welcome tour and the setup checklist');
+  moved.push(toured ? 'the welcome tour and the setup checklist' : 'the setup checklist');
   const input = kitImport(b);
   if (input) {
     try {

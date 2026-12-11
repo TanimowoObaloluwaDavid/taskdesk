@@ -149,4 +149,46 @@ function integrate({ kind, icon, env = process.env, home = os.homedir(), log = (
   }
 }
 
-module.exports = { DESKTOP_ID, LAUNCHER, installKind, execQuote, desktopEntry, autostartOff, autostartPlan, protocolUrl, launcher, xdg, integrate };
+/**
+ * How the app starts itself again on Linux (a join, Change Server, a new port, the Allow panel's restart, the
+ * AppImage's Update Now). Not through Electron's app.relaunch + app.exit: its relauncher only starts the new process
+ * once this one ended cleanly, and app.exit() could die in a Chromium CHECK (SIGTRAP) while it tore the windows down
+ * right after a join: the app was gone and never came back (#1110). Instead a small `sh` of its own session (detached:
+ * a crash, the process group or the windows going cannot take it along) waits until this process is gone (at most
+ * RESTART_WAIT_S), then starts the app again; the app itself quits the normal way (app.quit: windows close, before-quit
+ * ends the helpers), with app.exit only as the fallback after RESTART_GRACE_MS.
+ *
+ * What it starts: an AppImage its .AppImage file (`appImage`, the APPIMAGE the app saw at its start; the binary in the
+ * AppImage's mount is gone with this process, and after an update the file is the new version), else the app's own
+ * binary (.deb/.rpm: /opt/Taskdesk/taskdesk, the same file /usr/bin/taskdesk-desktop links to). The arguments are the
+ * caller's (`args`), else this process's own. Pure.
+ */
+const RESTART_WAIT_S = 30;
+const RESTART_GRACE_MS = 10_000;
+const RESTART_SH = `pid="$1"; shift; n=0; while kill -0 "$pid" 2>/dev/null && [ "$n" -lt ${RESTART_WAIT_S * 10} ]; do sleep 0.1; n=$((n+1)); done; exec "$@"`;
+function restartPlan({ appImage = null, execPath = process.execPath, argv = process.argv, args, pid = process.pid } = {}) {
+  const file = appImage || execPath;
+  const rest = args ?? argv.slice(1);
+  return { command: '/bin/sh', args: ['-c', RESTART_SH, 'taskdesk-restart', String(pid), file, ...rest], file, rest };
+}
+
+/**
+ * Start the waiter of `plan` (restartPlan) and quit. `app`: Electron's app (quit, exit, relaunch). The waiter shares
+ * the app's stdout/stderr, so the new start logs where this one did. Should the waiter not start at all, Electron's
+ * own relaunch of the same file is the fallback.
+ */
+function restartApp({ app, plan, spawn = require('node:child_process').spawn, log = () => {}, graceMs = RESTART_GRACE_MS, timer = setTimeout }) {
+  try {
+    const child = spawn(plan.command, plan.args, { detached: true, stdio: ['ignore', 'inherit', 'inherit'] });
+    child.on?.('error', (err) => log(`the restart could not start: ${err?.message || err}`));
+    child.unref?.();
+    log(`starting again: ${plan.file}`);
+  } catch (err) {
+    log(`the restart could not start (${err?.message || err}): Electron's relaunch instead`);
+    app.relaunch({ execPath: plan.file, args: plan.rest });
+  }
+  timer(() => app.exit(0), graceMs)?.unref?.();
+  app.quit();
+}
+
+module.exports = { DESKTOP_ID, LAUNCHER, RESTART_WAIT_S, RESTART_GRACE_MS, restartPlan, restartApp, installKind, execQuote, desktopEntry, autostartOff, autostartPlan, protocolUrl, launcher, xdg, integrate };

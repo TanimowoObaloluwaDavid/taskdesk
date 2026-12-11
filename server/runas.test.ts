@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { type ChildProcess, spawnSync } from 'node:child_process';
 import type { Options } from '@anthropic-ai/claude-agent-sdk';
-import { attachCommand, claudeSpawnerFor, freeUnit, runAs, runAsCommand, stopRunAs, unitForTask, withRefusal, wrapperHasAgentKeys, wrapperHasEngineRelay, wrapperHasRelay, wrapperRefusal } from './runas.ts';
+import { attachCommand, claudeSpawnerFor, freeUnit, runAs, runAsCommand, stopRunAs, tmpKeyForTask, tmpKeyOfUnit, unitForTask, withRefusal, wrapperHasAgentKeys, wrapperHasEngineRelay, wrapperHasRelay, wrapperHasTaskTmp, wrapperRefusal } from './runas.ts';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'td-runas-'));
 const log = path.join(dir, 'log');
@@ -294,4 +294,61 @@ test('wrapperHasAgentKeys: the deployed wrapper has the agent-key shim; an older
   assert.equal(wrapperHasAgentKeys(old), false);
   assert.equal(wrapperHasAgentKeys('/nonexistent/taskdesk-as'), false);
   fs.rmSync(old);
+});
+
+test('task /tmp (#1141): every unit of a task shares one key; other units get none', () => {
+  assert.equal(tmpKeyForTask('a1b2c3d4'), 'task-a1b2c3d4');
+  assert.equal(tmpKeyOfUnit(unitForTask('a1b2c3d4')), 'task-a1b2c3d4');
+  assert.equal(tmpKeyOfUnit(`${unitForTask('a1b2c3d4')}-ctl`), 'task-a1b2c3d4', 'the rewind unit shares the task\'s /tmp');
+  const odd = unitForTask('Foo_Bar/1');
+  assert.equal(tmpKeyOfUnit(odd), tmpKeyForTask('Foo_Bar/1'));
+  for (const u of ['td-term-1234abcd', 'td-run-0123456789ab', 'td-up-abc', 'td-sum-abc', 'td-task-', 'td-gh-x']) assert.equal(tmpKeyOfUnit(u), null, u);
+  for (const id of ['x'.repeat(200), '___', 'ÄÖÜ', '-a-', 'a1b2c3d4']) assert.match(tmpKeyForTask(id), /^task-[a-z0-9-]{1,55}$/, id);
+});
+
+test('task /tmp: the wrapper\'s key rule (valid_tmp) is the same as runas.ts', () => {
+  const src = fs.readFileSync(new URL('../deploy/taskdesk-as', import.meta.url), 'utf8');
+  const fn = /^valid_tmp\(\) \{.*\}$/m.exec(src)?.[0];
+  assert.ok(fn, 'valid_tmp not found');
+  const ok = (k: string) => spawnSync('/bin/bash', ['-c', `${fn}\nvalid_tmp "$1"`, 'x', k]).status === 0;
+  for (const k of ['task-a1b2c3d4', tmpKeyForTask('x'.repeat(200)), tmpKeyForTask('Foo_Bar/1')]) assert.equal(ok(k), true, k);
+  for (const k of ['task-', 'tmp', '../task-a', 'task-A1', 'task-a/b', `task-${'a'.repeat(56)}`, 'box-a1b2c3d4']) assert.equal(ok(k), false, k);
+  // The sandbox binds the task's folders over /tmp and /var/tmp, and falls back to PrivateTmp without a key.
+  assert.match(src, /tmp_props=\(-p "BindPaths=\$td\/tmp:\/tmp" -p "BindPaths=\$td\/var-tmp:\/var\/tmp"\)/);
+  assert.match(src, /tmp_props=\(-p PrivateTmp=yes\)/);
+  assert.match(src, /"\$\{tmp_props\[@\]\}"/);
+});
+
+test('task /tmp: runAsCommand passes --tmp only to a wrapper that knows it, never for an incognito box', () => {
+  const old = process.env.TASKDESK_RUNAS_WRAPPER;
+  const w = path.join(dir, 'taskdesk-as-tmp');
+  fs.writeFileSync(w, '#!/bin/bash\n    --tmp)\n', { mode: 0o755 });
+  try {
+    const tmpArg = (mode: Parameters<typeof runAsCommand>[1], opts: Parameters<typeof runAsCommand>[3]) => {
+      const a = runAsCommand(person, mode, ['x'], opts).args;
+      const i = a.indexOf('--tmp');
+      assert.ok(i < 0 || i < a.indexOf('--'), '--tmp goes before --');
+      return i < 0 ? null : a[i + 1];
+    };
+    // The fake wrapper of the other tests is an older one: no --tmp.
+    assert.equal(tmpArg('claude', { cwd: '/', unit: unitForTask('a1b2c3d4') }), null);
+    process.env.TASKDESK_RUNAS_WRAPPER = w;
+    assert.equal(wrapperHasTaskTmp(), true);
+    assert.equal(tmpArg('claude', { cwd: '/', unit: unitForTask('a1b2c3d4') }), 'task-a1b2c3d4');
+    assert.equal(tmpArg('codex', { cwd: '/', unit: `${unitForTask('a1b2c3d4')}-ctl` }), 'task-a1b2c3d4');
+    assert.equal(tmpArg('codex', { cwd: '/', unit: unitForTask('context-a1b2c3d4'), tmp: tmpKeyForTask('a1b2c3d4') }), 'task-a1b2c3d4');
+    assert.equal(tmpArg('pty', { cwd: '/', unit: 'td-term-12345678', tmp: tmpKeyForTask('a1b2c3d4') }), 'task-a1b2c3d4');
+    assert.equal(tmpArg('pty', { cwd: '/', unit: 'td-term-12345678' }), null);
+    assert.equal(tmpArg('claude', { cwd: '/', unit: unitForTask('a1b2c3d4'), tmp: null }), null);
+    assert.equal(tmpArg('incognito', { cwd: '/home/user', unit: unitForTask('a1b2c3d4'), box: 'task-a1b2c3d4' }), null);
+    assert.throws(() => runAsCommand(person, 'pty', [], { cwd: '/', unit: 'td-x', tmp: '../etc' }), /bad tmp key/);
+    // A new wrapper file (a deploy) is read again.
+    fs.writeFileSync(w, '#!/bin/bash\n');
+    fs.utimesSync(w, new Date(), new Date(Date.now() + 5000));
+    assert.equal(wrapperHasTaskTmp(), false);
+  } finally {
+    process.env.TASKDESK_RUNAS_WRAPPER = old;
+  }
+  assert.equal(wrapperHasTaskTmp(new URL('../deploy/taskdesk-as', import.meta.url).pathname), true, 'the wrapper of this checkout has it');
+  assert.equal(wrapperHasTaskTmp('/nonexistent/taskdesk-as'), false);
 });

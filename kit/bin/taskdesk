@@ -104,6 +104,10 @@ GitHub (Taskdesk's GitHub App: only the repositories you pick, lib/github.mjs)
   github refresh [--quiet] [--only-app]  renew the 8-hour token when it ends within the hour (--force: now);
                              --only-app (a server, every 30 minutes): signs out any gh login not made through the app
   github status              who is signed in, until when, and the repositories Taskdesk can use
+  github app [--json]        which GitHub App the sign-in uses (Taskdesk Agents, or your own)
+  github app set --slug <slug> --client-id <Iv23…>   use your own GitHub App (device flow on, no secret);
+                             another app signs you out: sign in again
+  github app reset           back to Taskdesk Agents
 
 Accounts
   accounts                   saved terminal logins (* = active)
@@ -209,7 +213,7 @@ const opt = f => {
   const i = rest.indexOf(f)
   return i >= 0 ? rest[i + 1] : undefined
 }
-const positional = () => rest.filter((a, i) => !a.startsWith('--') && !rest[i - 1]?.match(/^--(name|profile|user|memory|person|port|redirect|finish|account|email|note|where|url|pr|repo|by|session|minutes|coordinator-dir|coordinator-port|usage-threshold|context-window|context-threshold|partner-name|partner-slack|partner-dm|partner-interval|at|signed-in-at|service|remote|local|host)$/))
+const positional = () => rest.filter((a, i) => !a.startsWith('--') && !rest[i - 1]?.match(/^--(name|profile|user|memory|person|port|redirect|finish|account|email|note|where|url|pr|repo|by|session|minutes|coordinator-dir|coordinator-port|usage-threshold|context-window|context-threshold|partner-name|partner-slack|partner-dm|partner-interval|at|signed-in-at|service|remote|local|host|slug|client-id)$/))
 
 async function listAccounts() {
   const all = await accounts.list()
@@ -491,8 +495,8 @@ async function main() {
     }
     case 'github': {
       // GitHub sign-in through Taskdesk's GitHub App (lib/github.mjs): only the repositories the person picks.
-      const [sub] = positional()
-      return githubCommand(sub, { quiet: flag('--quiet'), force: flag('--force'), wait: flag('--wait'), onlyApp: flag('--only-app') })
+      const [sub, action] = positional()
+      return githubCommand(sub, { quiet: flag('--quiet'), force: flag('--force'), wait: flag('--wait'), onlyApp: flag('--only-app'), json: flag('--json'), action, slug: opt('--slug'), clientId: opt('--client-id') })
     }
     case 'max-age': {
       // A Google account connector signed in for at most <days> (lib/signin.mjs): then the kit forgets the sign-in.

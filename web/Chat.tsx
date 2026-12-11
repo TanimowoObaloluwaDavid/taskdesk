@@ -3,8 +3,8 @@ import { withFace } from "./botface.ts";
 import { BotFace, parseFace } from "./BotFace.tsx";
 import { deferSend, keptKey, RefChips, useAttachments } from "./Attach.tsx";
 import { deleteRef, dropRef, goneRefs, imageRef, insertRef, parseFileLine, refParts } from "./imagerefs.ts";
-import { useVoice, VoiceBar, VoiceHead, VoiceMic, VOICE_RETRY, isVoiceKey, isVoiceRetryKey } from "./Voice.tsx";
-import { retryableVoice, type Recording } from "./voice.ts";
+import { useVoice, VoiceBar, VoiceError, VoiceHead, VoiceMic, VOICE_CANCEL, VOICE_RETRY, isVoiceCancelKey, isVoiceKey, isVoiceRetryKey } from "./Voice.tsx";
+import { cancelableVoice, retryableVoice, type Recording } from "./voice.ts";
 import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { newMarkIndex, readSeen, saveSeen, seenNow } from "./newmark.ts";
 import { workingText } from "./working.ts";
@@ -20,25 +20,27 @@ import {
   type RemindFrom,
   type RewindPreview,
   type Task,
+  isViewOnly,
 } from "./api.ts";
 import { remindAtOf } from "./when.ts";
 import { pickName, splitPicks, type PickedShown } from "./picker.ts";
 import { ArtifactCards, artifactsIn, isArtifact, PICKED_EVENT, type PickedDetail } from "./Artifact.tsx";
 import { I } from "./icons.tsx";
+import { Badge, Button, IconButton } from "./ui.tsx";
 import { record } from "./undo.ts";
 import { isServerMode } from "./mode.ts";
 import { WidgetCard } from "./Widget.tsx";
 import { widgetVersions } from "./widget.ts";
-import { linkChoice, openLink, openLinkAs, previewLink } from "./links.ts";
+import { appPage, linkChoice, openLink, openLinkAs, previewLink } from "./links.ts";
 import { LinkChoicePopup } from "./LinkChoice.tsx";
 import { Lightbox, isVideo, mediaSrc } from "./Lightbox.tsx";
 import { providerCan, useModels } from "./Models.tsx";
 import { creditBalance, creditFallbacks, freeFallbacks } from "./defaultModel.ts";
 import { Md, ago, duration, kTok, tildify } from "./md.tsx";
-import { MacCmd, SiteLoginRequests } from "./Mac.tsx";
+import { MacCmd, NotRun, SiteLoginRequests } from "./Mac.tsx";
 import { answeredBy, authorOf, canDo, isMine, isMultiplayer, myId, nameOrYou, onlyText, personName, type OwnerAction } from "./team.ts";
 import { Avatar } from "./Team.tsx";
-import { askIsOpen, cardAnswers, cardFolded, foldLineText, NO_FOLD, openCardOf, sentAfterCard, type CardFold, dockOf, doneAnswers, replyArchiveOf, answeredBelow, wantsText, type CardAnswer, type DoneAnswer } from "./dock.ts";
+import { askIsOpen, letGoOfBox, cardAnswers, cardFolded, foldLineText, NO_FOLD, openCardOf, sentAfterCard, type CardFold, dockOf, doneAnswers, replyArchiveOf, answeredBelow, wantsText, type CardAnswer, type DoneAnswer } from "./dock.ts";
 import { archiveKey } from "./view.ts";
 import { DOCK_KEY, FoldedOpenCard, OpenCards } from "./Dock.tsx";
 import { closeAnswered } from "./approval.ts";
@@ -421,7 +423,7 @@ function PickedList({ picks }: { picks: PickedShown[] }) {
 }
 
 /** The person's message: the text, then attached images and videos as previews, other files as names. */
-function UserMsg({ text, author, label, voice, onVoiceRetry, children, onQuote, quoteSource }: { text: string; author?: string; label?: string; voice?: VoiceMeta; onVoiceRetry?: () => Promise<unknown>; children?: ReactNode; onQuote?: (q: Quote) => void; quoteSource?: (q: Quote) => string | undefined }) {
+function UserMsg({ text, author, label, voice, onVoiceRetry, onVoiceCancel, children, onQuote, quoteSource }: { text: string; author?: string; label?: string; voice?: VoiceMeta; onVoiceRetry?: () => Promise<unknown>; onVoiceCancel?: () => Promise<unknown>; children?: ReactNode; onQuote?: (q: Quote) => void; quoteSource?: (q: Quote) => string | undefined }) {
   useT(); // re-render on a language change (the image chips' texts)
   const { body: withPicks, files, refs } = splitAttachments(text);
   // Elements picked in the preview (picker.ts): a short list under the text, never the block the agent reads.
@@ -459,7 +461,7 @@ function UserMsg({ text, author, label, voice, onVoiceRetry, children, onQuote, 
       {label && (
         <div className="msg-author">{label}</div>
       )}
-      {voice && <VoiceHead voice={voice} onRetry={onVoiceRetry} />}
+      {voice && <VoiceHead voice={voice} onRetry={onVoiceRetry} onCancel={onVoiceCancel} />}
       {quote && <QuoteBlock quote={quote} source={quoteSource?.(quote)} onClick={onQuote ? () => onQuote(quote) : undefined} />}
       {body && (
         <div className="msg-body" onClick={openRef}>
@@ -612,6 +614,25 @@ export function LinkChips({ links: all }: { links: Link[] }) {
   // Artifacts get their own card above.
   const links = all.filter((l) => !isArtifact(l.url));
   if (!links.length) return null;
+  // A page of Taskdesk itself (#/settings/connectors, #/todos, …): opens here in the app. As a web link it went to a new
+  // window or the server browser, where nothing opened.
+  const own = links.filter((l) => appPage(l.url));
+  if (own.length) {
+    const rest = links.filter((l) => !appPage(l.url));
+    return (
+      <>
+        <div className="links">
+          {own.map((l) => (
+            <a key={l.url + l.label} href={l.url} className="linkchip" title={l.url}>
+              <I.globe />
+              <span className="lc-label">{l.label}</span>
+            </a>
+          ))}
+        </div>
+        {rest.length > 0 && <LinkChips links={rest} />}
+      </>
+    );
+  }
   // Server mode: a click asks where to open the link (the server browser or the browser on this device), unless the
   // person told it to remember. ⌥-click or a right click always asks.
   if (isServerMode()) return <ChoiceChips links={links} />;
@@ -834,6 +855,8 @@ export function AskCard({
   const tr = useT();
   const [open, setOpen] = useState(false);
   const ran = runs.filter((r) => r?.exitCode === 0).length;
+  // Answered (a written answer, an option) while some of its commands never ran: say so, it is not done.
+  const notRun = ev.answered && !ev.closed ? ev.commands.filter((_, i) => !runs[i] && !ev.mac?.[i]).length : 0;
   if (!open)
     return (
       <div className="card ask faded folded">
@@ -843,6 +866,7 @@ export function AskCard({
           </span>
           <span className="fold-q">{ev.question}</span>
           {!ev.closed && by && <span className="card-by">{tr("Answered by {name}", { name: nameOrYou(by) })}</span>}
+          {notRun > 0 && <Badge tone="warn" size="sm" className="not-run">{notRun === 1 && ev.commands.length === 1 ? tr("Command not run") : tr("{n} of {count} commands not run", { n: notRun, count: ev.commands.length })}</Badge>}
           <span className="chev">
             <I.chevron />
           </span>
@@ -899,6 +923,7 @@ export function AskCard({
                   tip=""
                   onRun={() => {}}
                   cardButtons={ev.proposal?.kind === "mac"}
+                  notRun={notRun > 0}
                 />
               );
             return (
@@ -906,6 +931,7 @@ export function AskCard({
                 <div className="cmd-label">
                   {c.label}
                   {c.secret && <span className="badge">{tr("secret")}</span>}
+                  {notRun > 0 && !run && <NotRun />}
                   {run && (
                     <span
                       className={`cmd-state ${ok ? "ok" : "failed"}`}
@@ -1509,6 +1535,9 @@ function RewindDialog({ task, events, start, onClose, onRestored }: {
 export function Chat(props: {
   task: Task;
   events: ChatEvent[] | undefined;
+  /** The chat's load failed and it has no events yet: the error with Try again instead of placeholders (#1322). */
+  loadError?: string;
+  onRetryLoad?: () => void;
   setupSession?: boolean;
   stream: string;
   info: GitInfo | null;
@@ -1517,6 +1546,8 @@ export function Chat(props: {
   composing: boolean;
   onOpenComposer: () => void;
   onCloseComposer: () => void;
+  /** A new card opened while the reply box was empty: close it and give the keys back to the shortcuts (#1140). */
+  onLetGoComposer?: () => void;
   /** `full`: the text with its files, once their uploads end (the message shows `text` at once). */
   onReply: (
     text: string,
@@ -1532,6 +1563,10 @@ export function Chat(props: {
   onFork?: (eventId: string) => void;
   /** Take a queued message back (it hides at once). */
   onCancelQueued?: (eventId: string) => void;
+  /** Retry on a message that did not get through (optimistic.ts `retry`). */
+  onRetryUnsent?: (eventId: string) => void;
+  /** Edit on a message that did not get through: out of the chat, its text back into the reply box. */
+  onDiscardUnsent?: (eventId: string) => string | null;
   onArchive: () => void;
   /** Phone width: the chat is a page of its own; this goes back to the list (the back chevron). */
   onBack?: () => void;
@@ -1726,6 +1761,26 @@ export function Chat(props: {
     return () => {
       window.removeEventListener("keydown", key, true);
       window.removeEventListener(VOICE_RETRY, retry);
+    };
+  }, [task.id]);
+  // ⌃⌥X and ⌘K "Cancel the transcription": the newest voice message still transcribing (#1238).
+  useEffect(() => {
+    const cancel = () => {
+      const ev = cancelableVoice(eventsRef.current ?? []);
+      if (!ev) return flashNote(tr("No voice message is being transcribed"));
+      api.cancelVoice(task.id, ev.id).catch((e: Error) => flashNote(e.message));
+    };
+    const key = (e: KeyboardEvent) => {
+      if (!isVoiceCancelKey(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      cancel();
+    };
+    window.addEventListener("keydown", key, true);
+    window.addEventListener(VOICE_CANCEL, cancel);
+    return () => {
+      window.removeEventListener("keydown", key, true);
+      window.removeEventListener(VOICE_CANCEL, cancel);
     };
   }, [task.id]);
   const composingRef = useRef(props.composing);
@@ -1941,7 +1996,9 @@ export function Chat(props: {
   // Edit a queued message (like Claude's desktop app): it leaves the queue and comes back into the reply box, with its
   // quote above the box and its files as tiles (images renumbered after those already there); text in the box stays below.
   const editQueued = (ev: Extract<ChatEvent, { kind: "user" }>) => {
-    cancelQueued(ev.id);
+    if (ev.local) {
+      if (props.onDiscardUnsent?.(ev.id) == null) return;
+    } else cancelQueued(ev.id);
     const { files: paths, refs } = splitAttachments(ev.text);
     const images = [...refs.entries()].sort((a, b) => a[0] - b[0]).map(([, path]) => path);
     const others = paths.filter((p) => !images.includes(p));
@@ -2004,15 +2061,17 @@ export function Chat(props: {
   // the box again if something closed it. Stops at once when the person put the cursor somewhere else on purpose.
   const composingNow = useRef(composing);
   composingNow.current = composing;
+  const keepTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const keepComposing = () => {
     const want = (el: Element | null) => !el || el === document.body || el === composerRef.current || !!el.closest(".composer");
-    for (const ms of [0, 50, 150, 400]) {
+    keepTimers.current.forEach(clearTimeout);
+    keepTimers.current = [0, 50, 150, 400].map((ms) =>
       setTimeout(() => {
         if (!want(document.activeElement)) return;
         if (!composingNow.current) onOpenComposer();
         else composerRef.current?.focus();
-      }, ms);
-    }
+      }, ms),
+    );
   };
 
   // A voice message: the mic (or ⌃⌥R) records, Send (↵ or ⌃⌥R) sends it at once with the typed text and files.
@@ -2068,6 +2127,9 @@ export function Chat(props: {
   }, [composing]);
 
   const send = () => {
+    // Offline (view only): the reply box still takes text, kept as this task's draft; it goes out only when the
+    // service is back, by the person's own send (#1185).
+    if (isViewOnly()) return flashNote(tr("Offline: your reply stays in the box. Send it once Taskdesk is reachable again."));
     if (voice.recording) return void voice.stop().then(sendVoice);
     if (!canSend) return;
     const own = asking ? null : slashAction(draft.trim(), slashes);
@@ -2214,6 +2276,22 @@ export function Chat(props: {
     },
     [props.onExplain],
   );
+  // A new card never takes the reply box (#1031, #1140, dock.ts letGoOfBox): a send keeps the box open and focused, and in
+  // the narrow layout it never closes, so the next card found the cursor in it and the next ↵ or letter went there. When a
+  // question card opens and the box is empty, it lets go (never for a done card or a proposal, dock.ts): the pending refocus after the send stops, the box loses the focus and
+  // closes (App's onLetGoComposer). ↵ or a click opens it again.
+  const openCardId = openCard?.id ?? null;
+  const cardBefore = useRef(openCard);
+  useEffect(() => {
+    const before = cardBefore.current;
+    cardBefore.current = openCard;
+    if (!letGoOfBox(before, openCard, draft)) return;
+    keepTimers.current.forEach(clearTimeout);
+    keepTimers.current = [];
+    if (document.activeElement === composerRef.current) composerRef.current?.blur();
+    props.onLetGoComposer?.();
+    // Only on a card change: typing into the box must not close it.
+  }, [openCardId]);
   const writeOpen = useRef<string | null>(null);
   const onWrite = useCallback(() => {
     // Once per card (it opens the reply box when it shows), and again on a click.
@@ -2335,6 +2413,7 @@ export function Chat(props: {
           text={ev.explain ? explainText(ev.text) : ev.text}
           voice={ev.voice}
           onVoiceRetry={ev.voice && !ev.local ? () => api.retryVoice(task.id, ev.id) : undefined}
+          onVoiceCancel={ev.voice && !ev.local ? () => api.cancelVoice(task.id, ev.id) : undefined}
           author={isMultiplayer() && ev.by === "person" ? authorOf(ev, task) : undefined}
           label={ev.by === "coordinator" ? (isMultiplayer() && ev.person && ev.person !== task.owner ? tr("from {name}’s Coordinator", { name: personName(ev.person) }) : tr("from Coordinator")) : undefined}
         >
@@ -2347,9 +2426,22 @@ export function Chat(props: {
             {replies[ev.id].length === 1 ? tr("1 reply") : tr("{n} replies", { n: replies[ev.id].length })}
           </button>
         )}
-        {ev.local && (
+        {ev.local && !ev.sendState && (
           <div className="msg-actions show">
             <span className="msg-queued" data-tip={tr("Shown now; it reaches the server in the background")}>{tr("Sending")}</span>
+          </div>
+        )}
+        {ev.local && ev.sendState === "failed" && (
+          <div className="msg-actions show msg-unsent" role="status">
+            <Badge tone="bad" size="sm" tip={tr("It did not reach the server (the connection dropped or Taskdesk restarted). Retry sends it again.")}>{tr("Not sent")}</Badge>
+            {live && (
+              <Button variant="ghost" size="sm" onClick={() => props.onRetryUnsent?.(ev.id)} tip={tr("Send it again")}>
+                {tr("Retry")}
+              </Button>
+            )}
+            <IconButton size="sm" onClick={() => editQueued(ev)} tip={tr("Edit: back into the reply box")} label={tr("Edit")}>
+              <I.pencil />
+            </IconButton>
           </div>
         )}
         {ev.queued && !ev.sendingNow && !sendingNow.has(ev.id) && live && (isMine(task) || !isMultiplayer() || ev.person === myId()) && (
@@ -2679,7 +2771,13 @@ export function Chat(props: {
       >
         <div className="chat-body-wrap">
         <div className="chat-body">
-          {!events ? (
+          {!events && props.loadError ? (
+            <div className="chat-load-failed" role="alert">
+              <strong>{tr("The chat did not load")}</strong>
+              <span>{props.loadError}</span>
+              {props.onRetryLoad && <Button size="sm" onClick={props.onRetryLoad}>{tr("Try again")}</Button>}
+            </div>
+          ) : !events ? (
             <div className="skeleton-lines">
               <div />
               <div />
@@ -2920,7 +3018,7 @@ export function Chat(props: {
             {files.chips}
             {/* The typed text and the files stay in view while recording: they go with the voice message. */}
             {voice.recording && <VoiceBar voice={voice} />}
-            {voice.error && !voice.recording && <div className="voice-error">{voice.error}</div>}
+            <VoiceError voice={voice} />
             <div className="composer-bar">
               <span className="composer-meta">
                 <button

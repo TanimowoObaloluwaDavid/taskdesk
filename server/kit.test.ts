@@ -27,7 +27,7 @@ const [cmd, sub, name] = pos;
 const out = (o) => process.stdout.write(JSON.stringify(o));
 if (cmd === 'list') out({ connectors: Object.entries(st.connectors).map(([n, c]) => ({ name: n, type: 'http', kind: c.kind, state: c.state, waitsFor: c.waitsFor ?? [], describe: n + ' thing' })) });
 else if (cmd === 'gateway' && sub === 'status') out({ person: user.slice(3), port: 7391, connectors: Object.entries(st.connectors).map(([n, c]) => ({ name: n, kind: c.kind, ...(c.kind === 'login' ? { signedIn: !!st.logins[n], renews: true } : {}) })) });
-else if (cmd === 'gateway' && sub === 'login' && args.includes('--start')) out({ connector: name, url: 'https://auth.example.com/authorize?redirect_uri=' + encodeURIComponent(opt('--redirect')), state: 's1', expiresAt: '2030-01-01T00:00:00Z' });
+else if (cmd === 'gateway' && sub === 'login' && args.includes('--start')) out({ connector: name, url: 'https://auth.example.com/authorize?redirect_uri=' + encodeURIComponent(opt('--redirect')) + (opt('--redirect').startsWith('http://127.0.0.1:') ? '&state=s1' : ''), state: 's1', expiresAt: '2030-01-01T00:00:00Z' });
 else if (cmd === 'gateway' && sub === 'login' && opt('--finish')) {
   const u = new URL(opt('--finish'));
   if (u.searchParams.get('state') !== 's1') { out({ ok: false, connector: name, error: 'Unknown or expired sign-in.' }); process.exit(1); }
@@ -270,6 +270,52 @@ test('logins: the page, a key of another service on stdin, checks, and a sign-in
   assert.equal(back.location, 'taskdesk://logins?connectorLogin=notion&ok=1');
   const again = await call('alice', 'GET', '/oauth/cb/alice/notion?code=c&state=s1');
   assert.equal(again.location, '/?connectorLogin=notion&ok=1', 'the app return is used once');
+});
+
+test('a desktop app on the Taskdesk network signs in through its own loopback listener', async () => {
+  // A mesh-only server (the install script's default): no name a browser can come back to.
+  const hosts = process.env.TASKDESK_PUBLIC_HOSTS;
+  process.env.TASKDESK_PUBLIC_HOSTS = '';
+  try {
+    const none = await call('alice', 'POST', '/api/logins/login', { name: 'notion' });
+    assert.equal(none.status, 400);
+    assert.match(String(none.json.error), /Sign in from the desktop app/);
+    // Only http://127.0.0.1:<port>/oauth/cb, never Taskdesk's own ports or another host.
+    for (const redirect of ['https://evil.example.com/oauth/cb', 'http://127.0.0.1:5270/oauth/cb', 'http://localhost:43210/oauth/cb', 'http://127.0.0.1:43210/x'])
+      assert.equal((await call('alice', 'POST', '/api/logins/login', { name: 'notion', redirect })).status, 400, redirect);
+    const redirect = 'http://127.0.0.1:43210/oauth/cb';
+    const start = await call('alice', 'POST', '/api/logins/login', { name: 'notion', redirect });
+    assert.equal(start.status, 200);
+    assert.match(String(start.json.url), /redirect_uri=http%3A%2F%2F127\.0\.0\.1%3A43210%2Foauth%2Fcb&state=s1$/);
+    assert.equal(start.json.loopback, true, 'the app waits for the answer only when it is told so');
+    const cb = `${redirect}?code=c&state=s1`;
+    // Nobody else finishes it, nor an address that is not the listener's.
+    assert.equal((await call(null, 'POST', '/api/logins/finish', { name: 'notion', url: cb })).status, 403);
+    assert.equal((await call('alice', 'POST', '/api/logins/finish', { name: 'notion', url: 'https://evil.example.com/oauth/cb?code=c&state=s1' })).status, 403);
+    assert.equal((await call('bob', 'POST', '/api/logins/finish', { name: 'notion', url: cb })).status, 403);
+    // Bob's try used the state up (single use): start again, then Alice finishes it.
+    assert.equal((await call('alice', 'POST', '/api/connectors/login', { name: 'notion', redirect })).status, 200);
+    const ok = await call('alice', 'POST', '/api/logins/finish', { name: 'notion', url: cb });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.json.ok, true);
+    assert.equal(state('td-alice').finished, cb);
+    assert.equal((await call('alice', 'POST', '/api/logins/finish', { name: 'notion', url: cb })).status, 403, 'single use');
+  } finally {
+    process.env.TASKDESK_PUBLIC_HOSTS = hosts;
+  }
+});
+
+test('a server with a public name keeps it for the sign-in, also when the desktop app offers its listener', async () => {
+  // An OAuth app of the person's own is registered with the public address, and the kit keeps its client per redirect:
+  // a loopback address would break both. The page then closes its listener (no loopback in the answer).
+  for (const path of ['/api/logins/login', '/api/connectors/login']) {
+    const r = await call('alice', 'POST', path, { name: 'notion', redirect: 'http://127.0.0.1:43210/oauth/cb' });
+    assert.equal(r.status, 200, path);
+    assert.match(String(r.json.url), /redirect_uri=https%3A%2F%2Ftd\.example\.com%2Foauth%2Fcb%2Falice%2Fnotion$/, path);
+    assert.equal(r.json.loopback, undefined, path);
+  }
+  // A loopback address is not a public sign-in's callback either.
+  assert.equal((await call('alice', 'POST', '/api/logins/finish', { name: 'notion', url: 'https://td.example.com/oauth/cb/alice/notion?code=c&state=s1' })).status, 403);
 });
 
 test('folder rules are per person; a session gets its own gateway only under a limit', async () => {

@@ -7,14 +7,21 @@
 .app:not(.phone) .side-top { height: 44px; }
 .app.side-off { --side-w: 0px; }
 .app.side-off > .side { visibility: hidden; overflow: hidden; border: 0; }
+/* --frame-inset (styles.css :root): the window's top-left corner that the Mac app's window buttons (--mac-buttons)
+   and frame-nav (108px) take. With the sidebar hidden the main column starts at the window's left edge, so every top
+   bar that can be its first row leaves that room: a task's chat, a preview, a Page, To-dos and the Inbox (its list
+   and an open conversation). Add every new one here. */
 .app.side-off .chat-head,
 .app.side-off .preview-head,
 .app.side-off .page-top,
-.app.side-off .is-top { padding-left: calc(var(--mac-buttons) + 108px); }
+.app.side-off .is-top,
+.app.side-off .ib-head,
+.app.side-off .ib-thread-head { padding-left: var(--frame-inset); }
 /* The Bots board and the new-task view keep their own margins: their heads start below the strip. */
 .app.side-off .bots-board-head { margin-top: 28px; }
 @media (max-width: 1180px) {
-  .app.with-preview .chat-head { padding-left: calc(var(--mac-buttons) + 108px); }
+  .app.with-preview .chat-head,
+  .app.with-preview .ib-thread-head { padding-left: var(--frame-inset); }
 }
 /* To-dos beside the task (with-split) has its own columns: the hidden sidebar takes no room there too. */
 .app.side-off.with-split { grid-template-columns: 0 minmax(380px, var(--chat-col, 1fr)) minmax(420px, var(--side-col, 1fr)); }
@@ -22,3 +29,9 @@
 .side-brand { margin-left: 100px; margin-right: auto; min-width: 0; display: inline-flex; align-items: center; gap: 6px; overflow: hidden; white-space: nowrap; font-size: var(--fs-sm); font-weight: 600; color: var(--ink); pointer-events: none; }
 .side-brand .side-logo { flex: none; width: 16px; height: 16px; color: var(--ink); }
 .side-brand > span { overflow: hidden; text-overflow: ellipsis; }
+/* The Mac app's window made narrower than 700 px gets the phone layout: no sidebar and no frame-nav, and its top
+   bars start at the left edge. Like the iPhone's safe area, the whole layout moves below a strip for the window
+   buttons (they sit at 16,16; --mac-titlebar in styles.css), and the strip is the drag area. One rule for every
+   page, no per-bar padding. */
+.electron.mac-app .app.phone { padding-top: var(--mac-titlebar); }
+.electron.mac-app .app.phone::before { content: ""; position: fixed; top: 0; left: 0; right: 0; height: var(--mac-titlebar); -webkit-app-region: drag; }

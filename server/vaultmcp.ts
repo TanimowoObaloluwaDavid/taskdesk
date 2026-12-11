@@ -114,6 +114,16 @@ async function toGateway(personId: string, connector: string, msg: Msg, grant?: 
 
 const toolError = (id: Msg['id'], text: string) => ({ jsonrpc: '2.0', id: id ?? null, result: { content: [{ type: 'text', text }], isError: true } });
 
+/** Google tools whose scopes only an approval with writing carries (Apps Script, Gmail settings: SCOPES in vault.ts),
+ *  also when the tool itself only reads: a read approval's token never has them. */
+const GOOGLE_WRITE_SCOPED = /script|gmail_filter/;
+
+/** The approval a tool call needs: read for read-only tools, except those whose scopes come only with writing. */
+export function toolMode(account: Pick<Account, 'provider'>, tool: string, readOnly: boolean): Mode {
+  if (!readOnly) return 'write';
+  return account.provider === 'google' && GOOGLE_WRITE_SCOPED.test(tool) ? 'write' : 'read';
+}
+
 /** A short, readable line of a tool call for the person's phone: its name and its first arguments. */
 export function callSummary(tool: string, args: unknown): string {
   const parts = Object.entries((args && typeof args === 'object' ? args : {}) as Record<string, unknown>)
@@ -148,7 +158,7 @@ export async function handleVaultMcp(taskId: string, connector: string, msg: Msg
       list = (r.result as { tools?: Tool[] } | undefined)?.tools ?? [];
       toolLists.set(listKey, list);
     }
-    const mode: Mode = list.find((t) => t.name === tool)?.annotations?.readOnlyHint === true ? 'read' : 'write';
+    const mode = toolMode(account, tool, list.find((t) => t.name === tool)?.annotations?.readOnlyHint === true);
     if (mode === 'write' && !account.write) {
       return toolError(msg.id, `${tool} changes data in ${account.email}, which may only be read (writing was not allowed when it was added on the phone). Use read-only tools, or ask the person to add the account again on the phone with writing on.`);
     }
